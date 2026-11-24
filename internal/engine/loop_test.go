@@ -778,6 +778,240 @@ func TestRealGenerate_RecordsCostInMemory(t *testing.T) {
 	}
 }
 
+// --- v1.0 cost-event guard: zero-cost runs must still emit http_call_cost ---
+// Root cause: the three emission sites were guarded by ProjectedCostUSD > 0,
+// so a zero-cost run produced an empty series — the health store (20a/20b)
+// and budget history (21h) would be blind. These tests fail before the guard
+// removal and pass after it (R2/R9).
+
+func TestRealGenerate_ZeroCost_RecordsCostEvent(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"choices": []map[string]string{{"text": "success"}},
+		})
+	}))
+	defer srv.Close()
+
+	store, err := memory.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	engine, _ := newTestEngineWithRealRouter(t, srv.URL)
+	engine.SetStore(store)
+	engine.SetConfig(&config.Config{
+		Budget: config.Budget{
+			DailyLimitUSD:        0.0, // zero-cost mode (G1.1): every cost is 0 by design
+			CostPer1kInputTokens: 0.0,
+		},
+		Providers: config.Providers{Default: "test-provider"},
+		Routing:   config.Routing{},
+	})
+
+	p := makePipelineForGenerate("zero_cost_test", "plan", "plan_out")
+
+	result, err := engine.Run(context.Background(), p)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if result.Status != StatusCompleted {
+		t.Errorf("Status = %q, want completed", result.Status)
+	}
+
+	events, err := store.ReadAll(context.Background(), "zero_cost_test")
+	if err != nil {
+		t.Fatalf("ReadAll: %v", err)
+	}
+	var costEvents []memory.Event
+	for _, ev := range events {
+		if ev.Type == "http_call_cost" {
+			costEvents = append(costEvents, ev)
+		}
+	}
+	if len(costEvents) != 1 {
+		t.Fatalf("http_call_cost events = %d, want 1 (zero-cost calls must be recorded)", len(costEvents))
+	}
+	ev := costEvents[0]
+	if costUSD, ok := ev.Data["cost_usd"].(float64); !ok || costUSD != 0 {
+		t.Errorf("cost_usd = %v, want 0 (zero-cost mode)", ev.Data["cost_usd"])
+	}
+	if tokens, ok := ev.Data["estimated_tokens"].(float64); !ok || tokens <= 0 {
+		t.Errorf("estimated_tokens = %v, want > 0", ev.Data["estimated_tokens"])
+	}
+	// v1.115.0 regression guard: logical name of the answering provider, never a URL.
+	if ev.Data["provider"] != "test-provider" {
+		t.Errorf("provider = %v, want test-provider", ev.Data["provider"])
+	}
+
+	// Zero-cost events must not move the budget (G1.1).
+	spent, err := store.GetSpentToday(context.Background())
+	if err != nil {
+		t.Fatalf("GetSpentToday: %v", err)
+	}
+	if spent != 0 {
+		t.Errorf("spent_usd = %v, want 0", spent)
+	}
+}
+
+func TestRealSelfReview_ZeroCost_RecordsCostEvent(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"choices": []map[string]string{{
+				"text": `{"decision":"PASS","reasoning":"All criteria met"}`,
+			}},
+		})
+	}))
+	defer srv.Close()
+
+	store, err := memory.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	eng, _ := newTestEngineWithRealRouter(t, srv.URL)
+	eng.SetStore(store)
+	eng.SetConfig(&config.Config{
+		Budget:    config.Budget{DailyLimitUSD: 0.0, CostPer1kInputTokens: 0.0},
+		Providers: config.Providers{Default: "test-provider"},
+		Routing:   config.Routing{},
+	})
+
+	p := &Pipeline{
+		Name:  "zero_cost_review_test",
+		Model: Model{Preferred: "test-model", MaxTokens: 100, Temperature: 0.5},
+	}
+	stage := Stage{
+		ID:        "review",
+		Action:    "self_review",
+		InputKeys: []string{"draft"},
+		OutputKey: "reviewed",
+		Criteria:  []string{"editorial_coherence"},
+	}
+	article := "A short coherent article about a single story."
+
+	got, err := eng.realSelfReview(context.Background(), p, stage, map[string]string{"draft": article})
+	if err != nil {
+		t.Fatalf("realSelfReview: %v", err)
+	}
+	if got != article {
+		t.Errorf("review output = %q, want the original input propagated on PASS", got)
+	}
+
+	events, err := store.ReadAll(context.Background(), "zero_cost_review_test")
+	if err != nil {
+		t.Fatalf("ReadAll: %v", err)
+	}
+	var costEvents []memory.Event
+	for _, ev := range events {
+		if ev.Type == "http_call_cost" {
+			costEvents = append(costEvents, ev)
+		}
+	}
+	if len(costEvents) != 1 {
+		t.Fatalf("http_call_cost events = %d, want 1 (self_review at zero cost must be recorded)", len(costEvents))
+	}
+	ev := costEvents[0]
+	if ev.Data["action"] != "self_review" {
+		t.Errorf("action = %v, want self_review", ev.Data["action"])
+	}
+	if costUSD, ok := ev.Data["cost_usd"].(float64); !ok || costUSD != 0 {
+		t.Errorf("cost_usd = %v, want 0", ev.Data["cost_usd"])
+	}
+	if ev.Data["provider"] != "test-provider" {
+		t.Errorf("provider = %v, want test-provider", ev.Data["provider"])
+	}
+}
+
+func TestRealGenerate_ZeroCost_RefinementRecordsCostEvent(t *testing.T) {
+	var calls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := atomic.AddInt32(&calls, 1)
+		w.Header().Set("Content-Type", "application/json")
+		if n == 1 {
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"choices": []map[string]string{{"text": "short"}},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"choices": []map[string]string{{"text": "This is a refined response with enough content to pass the output contract validation and meet the minimum word count requirement"}},
+		})
+	}))
+	defer srv.Close()
+
+	store, err := memory.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	engine, _ := newTestEngineWithRealRouter(t, srv.URL)
+	engine.SetStore(store)
+	engine.SetConfig(&config.Config{
+		Budget:    config.Budget{DailyLimitUSD: 0.0, CostPer1kInputTokens: 0.0},
+		Providers: config.Providers{Default: "test-provider"},
+		Routing:   config.Routing{},
+	})
+
+	p := &Pipeline{
+		Name:  "zero_cost_refine_test",
+		Model: Model{Preferred: "test-model", MaxTokens: 500, Temperature: 0.5},
+		Stages: []Stage{
+			{
+				ID:         "write",
+				Action:     "generate",
+				OutputKey:  "article",
+				PromptFile: "",
+				Config: map[string]interface{}{
+					"output_contract": map[string]interface{}{
+						"min_words": 10, // forces one refinement round
+					},
+				},
+			},
+		},
+		Limits: Limits{MaxRetriesPerStage: 2},
+	}
+
+	result, err := engine.Run(context.Background(), p)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if result.Status != StatusCompleted {
+		t.Errorf("Status = %q, want completed", result.Status)
+	}
+	if got := atomic.LoadInt32(&calls); got != 2 {
+		t.Errorf("server calls = %d, want 2 (initial + refinement)", got)
+	}
+
+	events, err := store.ReadAll(context.Background(), "zero_cost_refine_test")
+	if err != nil {
+		t.Fatalf("ReadAll: %v", err)
+	}
+	var initial, refinement *memory.Event
+	for i := range events {
+		if events[i].Type != "http_call_cost" {
+			continue
+		}
+		if events[i].Data["action"] == "refinement" {
+			refinement = &events[i]
+		} else {
+			initial = &events[i]
+		}
+	}
+	if initial == nil {
+		t.Fatal("expected the initial http_call_cost event at zero cost")
+	}
+	if refinement == nil {
+		t.Fatal("expected the refinement http_call_cost event at zero cost")
+	}
+	for _, ev := range []*memory.Event{initial, refinement} {
+		if costUSD, ok := ev.Data["cost_usd"].(float64); !ok || costUSD != 0 {
+			t.Errorf("cost_usd = %v, want 0 (stage %s)", ev.Data["cost_usd"], ev.StageID)
+		}
+	}
+}
+
 func TestRealGenerate_ReadsSpentUSDFromMemory(t *testing.T) {
 	// Mock server that returns success
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

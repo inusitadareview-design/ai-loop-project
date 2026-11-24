@@ -696,6 +696,7 @@ func (e *Engine) realGenerate(ctx context.Context, p *Pipeline, stage Stage, inp
 		Body:        bodyBytes,
 		AuthHeader:  tg.LegacyAuth,
 		Timeout:     time.Duration(e.cfg.Providers.TimeoutSeconds) * time.Second,
+		Providers:   tg.Providers,
 	})
 
 	if err != nil {
@@ -786,10 +787,12 @@ func (e *Engine) realGenerate(ctx context.Context, p *Pipeline, stage Stage, inp
 
 	// 5.5 (NEW) Record cost in memory store for budget tracking (G1.1, I5).
 	// Only record on successful call — failed calls don't cost money.
-	if e.store != nil && budgetResult.ProjectedCostUSD > 0 {
-		providerName := ""
-		if len(endpoints) > 0 {
-			providerName = endpoints[0].Name
+	// Zero-cost calls are recorded too: the health store and budget
+	// history need the complete series (v1.0 cost-event guard).
+	if e.store != nil {
+		providerName := tg.Providers[resp.ProviderUsed]
+		if providerName == "" {
+			providerName = "unknown"
 		}
 		costEvent := memory.Event{
 			ID:         fmt.Sprintf("%s-%s-cost-%d", p.Name, stage.ID, time.Now().UnixNano()),
@@ -933,6 +936,7 @@ func (e *Engine) realGenerate(ctx context.Context, p *Pipeline, stage Stage, inp
 				Body:        refineBodyBytes,
 				AuthHeader:  refineTG.LegacyAuth,
 				Timeout:     time.Duration(e.cfg.Providers.TimeoutSeconds) * time.Second,
+				Providers:   refineTG.Providers,
 			})
 			if err != nil {
 				return "", fmt.Errorf("router call for refinement: %w", err)
@@ -972,10 +976,10 @@ func (e *Engine) realGenerate(ctx context.Context, p *Pipeline, stage Stage, inp
 			responseText = refineText
 
 			// Record refinement cost (G1.1)
-			if e.store != nil && refineBudgetResult.ProjectedCostUSD > 0 {
-				providerName := ""
-				if len(endpoints) > 0 {
-					providerName = endpoints[0].Name
+			if e.store != nil {
+				providerName := refineTG.Providers[refineResp.ProviderUsed]
+				if providerName == "" {
+					providerName = "unknown"
 				}
 				e.recordEvent(ctx, memory.Event{
 					ID:         fmt.Sprintf("%s-%s-refine-cost-%d-%d", p.Name, stage.ID, attempt, time.Now().UnixNano()),
@@ -1387,6 +1391,7 @@ func (e *Engine) realSelfReview(
 		Body:        bodyBytes,
 		AuthHeader:  tg.LegacyAuth,
 		Timeout:     time.Duration(e.cfg.Providers.TimeoutSeconds) * time.Second,
+		Providers:   tg.Providers,
 	})
 	if err != nil {
 		return "", fmt.Errorf("self_review router call: %w", err)
@@ -1442,11 +1447,11 @@ func (e *Engine) realSelfReview(
 		}
 	}
 
-	// 11. Record cost (G1.1) if any.
-	if e.store != nil && budgetResult.ProjectedCostUSD > 0 {
-		providerName := ""
-		if len(endpoints) > 0 {
-			providerName = endpoints[0].Name
+	// 11. Record cost (G1.1) — zero-cost calls included, same series contract.
+	if e.store != nil {
+		providerName := tg.Providers[resp.ProviderUsed]
+		if providerName == "" {
+			providerName = "unknown"
 		}
 		e.recordEvent(ctx, memory.Event{
 			ID:         fmt.Sprintf("%s-%s-cost-%d", p.Name, stage.ID, time.Now().UnixNano()),
@@ -1590,7 +1595,8 @@ type providerTargets struct {
 	URLs        []string
 	AuthHeaders map[string]string
 	Bodies      map[string][]byte
-	LegacyAuth  string // first key found; kept for backward compatibility
+	Providers   map[string]string // url → logical provider name (I2)
+	LegacyAuth  string            // first key found; kept for backward compatibility
 }
 
 // buildProviderTargets resolves endpoint path, auth key and payload for every
@@ -1606,6 +1612,7 @@ func buildProviderTargets(names, baseUrls []string, p *Pipeline, prompt string, 
 		URLs:        make([]string, 0, len(names)),
 		AuthHeaders: make(map[string]string, len(names)),
 		Bodies:      make(map[string][]byte, len(names)),
+		Providers:   make(map[string]string, len(names)),
 	}
 
 	for i, name := range names {
@@ -1616,6 +1623,10 @@ func buildProviderTargets(names, baseUrls []string, p *Pipeline, prompt string, 
 		}
 		u := base + path
 		t.URLs = append(t.URLs, u)
+
+		// I2: the logical name must reach the tracer, never the resolved URL.
+		// Set before the auth lookup so it is populated even with no key.
+		t.Providers[u] = name
 
 		// Resolve THIS provider's key — never reuse another provider's key.
 		envVarNames := getEnvVarNames(name)
