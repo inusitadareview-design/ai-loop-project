@@ -28,6 +28,7 @@ import (
 	"github.com/rs/zerolog/log"
 	"gopkg.in/yaml.v3"
 
+	"github.com/SEU_USUARIO/ai-loop-project/internal/alerts"
 	"github.com/SEU_USUARIO/ai-loop-project/internal/engine"
 	"github.com/SEU_USUARIO/ai-loop-project/internal/events"
 	"github.com/SEU_USUARIO/ai-loop-project/internal/observability"
@@ -67,6 +68,8 @@ type Scheduler struct {
 	// stopCh signals Start() to return.
 	stopCh chan struct{}
 	hub    events.Broadcaster
+
+	alertManager *alerts.Manager // Sprint 18c: failure/pause alerts
 }
 
 // New builds a Scheduler wired to the project's engine, config and logger.
@@ -105,18 +108,22 @@ func New(engine *engine.Engine, cfg *config.Config, logger *observability.Logger
 		failLimit = 3
 	}
 
+	// Sprint 18c: initialize alert manager (nil if alerts disabled)
+	alertManager := alerts.NewManager(cfg.Alerts)
+
 	return &Scheduler{
-		engine:     engine,
-		cfg:        cfg,
-		logger:     logger,
-		locksDir:   locksDir,
-		memoryDir:  memoryDir,
-		parser:     cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow),
-		staleDur:   staleDur,
-		failLimit:  failLimit,
-		maxRunning: maxRunning,
-		stopCh:     make(chan struct{}),
-		hub:        events.NoopBroadcaster{},
+		engine:       engine,
+		cfg:          cfg,
+		logger:       logger,
+		locksDir:     locksDir,
+		memoryDir:    memoryDir,
+		parser:       cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow),
+		staleDur:     staleDur,
+		failLimit:    failLimit,
+		maxRunning:   maxRunning,
+		stopCh:       make(chan struct{}),
+		hub:          events.NoopBroadcaster{},
+		alertManager: alertManager,
 	}, nil
 }
 
@@ -448,10 +455,26 @@ func (s *Scheduler) recordFailure(pipelineName string) error {
 			Str("pipeline", pipelineName).
 			Int("failures", count).
 			Msg("scheduler: pipeline paused due to consecutive failures")
-			// Broadcast: pipeline paused due to failures
+
+		// Broadcast: pipeline paused due to failures
 		s.broadcast("pipeline_paused", pipelineName, map[string]interface{}{
 			"failures": count,
 		})
+
+		// Sprint 18c: send external alert (async, non-fatal)
+		if s.alertManager != nil {
+			s.alertManager.SendAsync(alerts.Alert{
+				Pipeline:  pipelineName,
+				Event:     "pipeline_paused",
+				Severity:  "critical",
+				Message:   fmt.Sprintf("Pipeline paused after %d consecutive failures. Manual intervention required.", count),
+				Timestamp: time.Now(),
+				Metadata: map[string]interface{}{
+					"failures":   count,
+					"fail_limit": s.failLimit,
+				},
+			})
+		}
 	}
 	return nil
 }

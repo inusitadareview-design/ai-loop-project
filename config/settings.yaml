@@ -65,3 +65,17 @@ pipeline:
 server:
   host: 127.0.0.1
   port: 8080
+
+alerts:
+  enabled: true
+  min_severity: error
+  channels:
+    - type: ntfy
+      config:
+        url: "https://ntfy.sh"
+        topic: "ailoop-alerts"
+        priority: "high"
+    - type: telegram
+      config:
+        bot_token_env: "AILOOP_TELEGRAM_BOT_TOKEN"
+        chat_id: "123456789"
