@@ -555,7 +555,7 @@ func (e *Engine) realGenerate(ctx context.Context, p *Pipeline, stage Stage, inp
 	for i, ep := range endpoints {
 		names[i], baseURLs[i] = ep.Name, ep.URL
 	}
-	tg, err := buildProviderTargets(names, baseURLs, p, prompt, p.Model.Temperature)
+	tg, err := buildProviderTargetsWithLookup(names, baseURLs, p, prompt, p.Model.Temperature, e.lookupSecret)
 	if err != nil {
 		return "", fmt.Errorf("build provider targets: %w", err)
 	}
@@ -903,7 +903,7 @@ func (e *Engine) realGenerate(ctx context.Context, p *Pipeline, stage Stage, inp
 			}
 
 			// Build provider targets for the corrective prompt
-			refineTG, err := buildProviderTargets(names, baseURLs, p, correctivePrompt, p.Model.Temperature)
+			refineTG, err := buildProviderTargetsWithLookup(names, baseURLs, p, correctivePrompt, p.Model.Temperature, e.lookupSecret)
 			if err != nil {
 				return "", fmt.Errorf("build provider targets for refinement: %w", err)
 			}
@@ -1317,7 +1317,7 @@ func (e *Engine) realSelfReview(
 	for i, ep := range endpoints {
 		names[i], baseURLs[i] = ep.Name, ep.URL
 	}
-	tg, err := buildProviderTargets(names, baseURLs, p, reviewPrompt, 0.1)
+	tg, err := buildProviderTargetsWithLookup(names, baseURLs, p, reviewPrompt, 0.1, e.lookupSecret)
 	if err != nil {
 		return "", fmt.Errorf("build provider targets for review: %w", err)
 	}
@@ -1603,6 +1603,16 @@ type providerTargets struct {
 // provider in the chain. Index 0 uses model.preferred; index i>0 uses
 // model.fallbacks[i-1]. Every marshal error is wrapped (G5.1).
 func buildProviderTargets(names, baseUrls []string, p *Pipeline, prompt string, temperature float64) (*providerTargets, error) {
+	return buildProviderTargetsWithLookup(names, baseUrls, p, prompt, temperature, os.Getenv)
+}
+
+// buildProviderTargetsWithLookup takes an injectable key resolver so the engine
+// can source keys from data/secrets.yaml. The 5-arg wrapper keeps the env-only
+// contract for existing callers and tests.
+func buildProviderTargetsWithLookup(names, baseUrls []string, p *Pipeline, prompt string, temperature float64, lookup func(string) string) (*providerTargets, error) {
+	if lookup == nil {
+		lookup = os.Getenv
+	}
 	if len(names) != len(baseUrls) {
 		return nil, fmt.Errorf("provider targets: names/baseUrls length mismatch (%d != %d)",
 			len(names), len(baseUrls))
@@ -1631,7 +1641,7 @@ func buildProviderTargets(names, baseUrls []string, p *Pipeline, prompt string, 
 		// Resolve THIS provider's key — never reuse another provider's key.
 		envVarNames := getEnvVarNames(name)
 		for _, envKey := range envVarNames {
-			if key := os.Getenv(envKey); key != "" {
+			if key := lookup(envKey); key != "" {
 				t.AuthHeaders[u] = "Bearer " + key
 				if t.LegacyAuth == "" {
 					t.LegacyAuth = "Bearer " + key
@@ -1925,7 +1935,7 @@ func (e *Engine) realHTTPPost(
 	if stage.EndpointEnv == "" {
 		return "", fmt.Errorf("engine: http_post stage %q has empty endpoint_env", stage.ID)
 	}
-	webhookURL := os.Getenv(stage.EndpointEnv)
+	webhookURL := e.lookupSecret(stage.EndpointEnv)
 	if webhookURL == "" {
 		return "", fmt.Errorf("engine: env var %q not set (required for stage %q)",
 			stage.EndpointEnv, stage.ID)
@@ -1968,7 +1978,7 @@ func (e *Engine) realHTTPPost(
 		// Only signs if webhooks.secret_env_var is configured AND env var is set.
 		// Graceful degradation (I2): if env var missing, log warn but proceed without signature.
 		if e.cfg != nil && e.cfg.Webhooks.SecretEnvVar != "" {
-			secret := os.Getenv(e.cfg.Webhooks.SecretEnvVar)
+			secret := e.lookupSecret(e.cfg.Webhooks.SecretEnvVar)
 			if secret != "" {
 				mac := hmac.New(sha256.New, []byte(secret))
 				mac.Write(bodyBytes)
@@ -2146,4 +2156,16 @@ func getEnvVarNames(providerName string) []string {
 	}
 
 	return names
+}
+
+// lookupSecret resolves an env-var NAME through config: process env first,
+// then data/secrets.yaml (G2.1/G2.5). Plain env when no config was injected.
+func (e *Engine) lookupSecret(name string) string {
+	if e.cfg != nil {
+		return e.cfg.SecretOrEnv(name)
+	}
+	if name == "" {
+		return ""
+	}
+	return os.Getenv(name)
 }

@@ -145,6 +145,10 @@ func NewServer(
 		// Budget
 		r.Get("/budget", h.getBudget)
 
+		// Secrets — write-only; responses carry names, never values (G2.1/G2.5)
+		r.Get("/secrets", h.getSecrets)
+		r.Put("/secrets", h.putSecrets)
+
 		// WebSocket
 		r.Get("/ws", handleWS(hub))
 

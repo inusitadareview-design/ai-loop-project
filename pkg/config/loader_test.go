@@ -37,6 +37,7 @@ paths:
 }
 
 func TestLoad(t *testing.T) {
+	var secretsPath string
 	tests := []struct {
 		name      string
 		setup     func(t *testing.T) string
@@ -136,6 +137,9 @@ server:
 				if cfg.Server.Host != "127.0.0.1" {
 					t.Fatalf("Server.Host default failed")
 				}
+				if cfg.Paths.SecretsFile != "data/secrets.yaml" {
+					t.Fatalf("Paths.SecretsFile default = %q, want data/secrets.yaml (G2.2: secrets must live in the data volume)", cfg.Paths.SecretsFile)
+				}
 			},
 		},
 		{
@@ -196,6 +200,39 @@ paths:
 				return writeSettingsFile(t, content)
 			},
 			wantErr: "app.environment",
+		},
+		{
+			name: "secrets_file_permission_gate",
+			setup: func(t *testing.T) string {
+				dataDir := filepath.Join(t.TempDir(), "runtime")
+				secretsPath = filepath.Join(dataDir, "secrets.yaml")
+				if err := os.MkdirAll(dataDir, 0o750); err != nil {
+					t.Fatalf("mkdir: %v", err)
+				}
+				if err := os.WriteFile(secretsPath, []byte("AILOOP_TEST_API_KEY: sk-***\n"), 0o600); err != nil {
+					t.Fatalf("write secrets: %v", err)
+				}
+				content := minimalSettings(dataDir) + fmt.Sprintf("  secrets_file: %q\nlogging:\n  file: %q\n",
+					secretsPath, filepath.Join(dataDir, "logs", "ai_loop.log"))
+				return writeSettingsFile(t, content)
+			},
+			check: func(t *testing.T, _ *Config) {
+				for _, mode := range []fs.FileMode{0o644, 0o640, 0o600} {
+					if err := os.Chmod(secretsPath, mode); err != nil {
+						t.Fatalf("chmod %o: %v", mode, err)
+					}
+					_, err := Load(context.Background(), writeSettingsFile(t,
+						minimalSettings(filepath.Dir(secretsPath))+fmt.Sprintf("  secrets_file: %q\nlogging:\n  file: %q\n",
+							secretsPath, filepath.Join(filepath.Dir(secretsPath), "logs", "ai_loop.log"))))
+					if mode == 0o600 {
+						if err != nil {
+							t.Fatalf("mode %o: expected success, got %v", mode, err)
+						}
+					} else if err == nil || !strings.Contains(err.Error(), "permission") {
+						t.Fatalf("mode %o: expected permission refusal, got %v", mode, err)
+					}
+				}
+			},
 		},
 		{
 			name: "canceled_context",

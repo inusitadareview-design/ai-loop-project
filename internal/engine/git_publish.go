@@ -23,7 +23,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -69,7 +68,7 @@ func (e *Engine) gitPublish(
 	}
 
 	// 2. Read GitHub PAT from env var (G2.1 — never hardcoded).
-	pat := os.Getenv(cfg.PATEnvVar)
+	pat := e.lookupSecret(cfg.PATEnvVar)
 	if pat == "" {
 		return "", fmt.Errorf("git_publish: env var %q not set (required for GitHub API access, G2.1)", cfg.PATEnvVar)
 	}

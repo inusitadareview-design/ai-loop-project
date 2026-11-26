@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -338,5 +339,54 @@ func TestRouter_RunsIsReachable(t *testing.T) {
 	}
 	if body.Window != 50 {
 		t.Errorf("effective window must be echoed, got %d", body.Window)
+	}
+}
+
+// --- secrets API: write-only, 0600 on disk (G2.1/G2.5/G2.8) ---
+// Both drive the real router; before the routes exist they fail with 404.
+
+func TestRouter_SecretsPutIsWriteOnlyAnd0600(t *testing.T) {
+	srv := newTestServer(t)
+	srv.cfg.Paths.SecretsFile = filepath.Join(t.TempDir(), "secrets.yaml")
+
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/secrets",
+		strings.NewReader(`{"secrets":{"AILOOP_TEST_API_KEY":"sk-***"}}`))
+	withLoopbackOrigin(req)
+	rec := httptest.NewRecorder()
+	srv.Router().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/v1/secrets = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "sk-***") {
+		t.Fatal("response echoed a secret value (G2.1/G2.8)")
+	}
+	info, err := os.Stat(srv.cfg.Paths.SecretsFile)
+	if err != nil {
+		t.Fatalf("secrets file not created: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("secrets perm = %04o, want 0600 (G2.5)", info.Mode().Perm())
+	}
+}
+
+func TestRouter_SecretsGetReturnsNamesOnly(t *testing.T) {
+	srv := newTestServer(t)
+	srv.cfg.Paths.SecretsFile = filepath.Join(t.TempDir(), "secrets.yaml")
+	if err := os.WriteFile(srv.cfg.Paths.SecretsFile, []byte("AILOOP_TEST_API_KEY: sk-***\n"), 0o600); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	rec := httptest.NewRecorder()
+	srv.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/secrets", nil))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/secrets = %d, want 200", rec.Code)
+	}
+	if strings.Contains(rec.Body.String(), "sk-***") {
+		t.Fatal("GET echoed a secret value (G2.1)")
+	}
+	if !strings.Contains(rec.Body.String(), "AILOOP_TEST_API_KEY") {
+		t.Fatalf("GET must list the name, got %s", rec.Body.String())
 	}
 }

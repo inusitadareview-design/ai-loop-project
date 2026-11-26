@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -29,7 +32,8 @@ type Config struct {
 	Server    Server
 	Webhooks  Webhooks // NEW: webhook HMAC signing config (Sprint 11 increment 11c)
 	// Sprint 18c: failure/pause alerts via configurable channels.
-	Alerts Alerts `yaml:"alerts"`
+	Alerts  Alerts `yaml:"alerts"`
+	secrets map[string]string
 }
 
 type Alerts struct {
@@ -130,6 +134,7 @@ type Paths struct {
 	LogsDir      string
 	CacheDir     string
 	PipelinesDir string
+	SecretsFile  string
 }
 
 type Scheduler struct {
@@ -215,6 +220,7 @@ type filePaths struct {
 	LogsDir      *string `yaml:"logs_dir"`
 	CacheDir     *string `yaml:"cache_dir"`
 	PipelinesDir *string `yaml:"pipelines_dir"`
+	SecretsFile  *string `yaml:"secrets_file"`
 }
 
 type fileScheduler struct {
@@ -272,6 +278,7 @@ const (
 	defaultPathLogs       = "data/logs"
 	defaultPathCache      = "data/cache"
 	defaultPathPipelines  = "config/pipelines"
+	defaultPathSecrets    = "data/secrets.yaml"
 	defaultSchedTimezone  = "UTC"
 	defaultSchedMaxConc   = 1
 	defaultSchedStale     = 3600
@@ -310,6 +317,12 @@ func Load(ctx context.Context, path string) (*Config, error) {
 	if err := createDataDirs(cfg.Paths); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
+
+	secrets, err := loadSecrets(ctx, cfg.Paths.SecretsFile)
+	if err != nil {
+		return nil, fmt.Errorf("config: %w", err)
+	}
+	cfg.secrets = secrets
 
 	return cfg, nil
 }
@@ -383,6 +396,7 @@ func buildConfig(fc fileConfig) (*Config, error) {
 		LogsDir:      strVal(fc.Paths.LogsDir, defaultPathLogs),
 		CacheDir:     strVal(fc.Paths.CacheDir, defaultPathCache),
 		PipelinesDir: strVal(fc.Paths.PipelinesDir, defaultPathPipelines),
+		SecretsFile:  strVal(fc.Paths.SecretsFile, defaultPathSecrets),
 	}
 
 	sch := Scheduler{
@@ -460,4 +474,159 @@ func createDataDirs(p Paths) error {
 		}
 	}
 	return nil
+}
+
+// loadSecrets reads the secrets file when present and enforces G2.5: no
+// group/other permission bits (target 0600). Absent file = no secrets
+// (greenfield, G6.1 — env-only behaviour preserved). Parse errors withhold
+// the YAML detail so a secret value is never echoed into logs (G2.1/G2.6).
+func loadSecrets(ctx context.Context, path string) (map[string]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("load secrets canceled: %w", err)
+	}
+	if path == "" {
+		return map[string]string{}, nil
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return map[string]string{}, nil
+		}
+		return nil, fmt.Errorf("stat secrets file %q: %w", path, err)
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		return nil, fmt.Errorf("secrets file %q has permission %04o: refusing to load a secrets file readable beyond its owner (G2.5 requires 0600)", path, info.Mode().Perm())
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read secrets file %q: %w", path, err)
+	}
+	// yaml.v3 coerces plain scalars (12345, true, null) into a string target,
+	// so decoding straight into map[string]string would accept them silently.
+	// Decode generically and require an actual string per key (G5.1).
+	var decoded map[string]interface{}
+	if err := yaml.NewDecoder(bytes.NewReader(raw)).Decode(&decoded); err != nil {
+		if errors.Is(err, io.EOF) {
+			return map[string]string{}, nil
+		}
+		return nil, fmt.Errorf("parse secrets file %q: invalid YAML (detail withheld, G2.1)", path)
+	}
+	out := make(map[string]string, len(decoded))
+	for k, v := range decoded {
+		s, ok := v.(string)
+		if !ok {
+			// Name the KEY only; the value is a secret (G2.1/G2.6).
+			return nil, fmt.Errorf("secrets file %q: key %q must have a string value — quote numeric/boolean values or remove the entry", path, k)
+		}
+		out[k] = s
+	}
+	return out, nil
+}
+
+// Secrets returns a defensive copy of the loaded secrets. Never expose via
+// the API — secrets are write-only from the UI (G2.1/G2.8).
+func (c *Config) Secrets() map[string]string {
+	out := make(map[string]string, len(c.secrets))
+	for k, v := range c.secrets {
+		out[k] = v
+	}
+	return out
+}
+
+// SecretOrEnv resolves a secret by its env-var NAME: the process environment
+// wins, the secrets file fills the gaps. Env-first keeps today's behaviour
+// byte-identical (G6.1) and preserves a deliberate shell override.
+// Returns "" when neither source has it. Never logs the value (G2.1).
+func (c *Config) SecretOrEnv(name string) string {
+	if name == "" {
+		return ""
+	}
+	if v := os.Getenv(name); v != "" {
+		return v
+	}
+	if c == nil {
+		return ""
+	}
+	return c.secrets[name]
+}
+
+// secretNameRe accepts env-var style names only. Names are metadata; values
+// are secrets and never leave this package through the API (G2.1/G2.8).
+var secretNameRe = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
+
+// SecretNames returns the sorted NAMES present in the secrets file, never
+// values. Reads through the same 0600 + string-only gate as startup.
+func SecretNames(ctx context.Context, path string) ([]string, error) {
+	m, err := loadSecrets(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(m))
+	for k := range m {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
+// SaveSecrets merges updates into the secrets file and writes it atomically
+// at 0600 (G2.5). Returns the sorted names after the merge — never values.
+// Each value is marshalled on its own so numeric-looking strings stay quoted
+// and survive the loader's string-only gate.
+func SaveSecrets(ctx context.Context, path string, updates map[string]string) ([]string, error) {
+	if path == "" {
+		return nil, errors.New("config: secrets path is empty")
+	}
+	if len(updates) == 0 {
+		return nil, errors.New("config: no secrets provided")
+	}
+	for k, v := range updates {
+		if !secretNameRe.MatchString(k) {
+			return nil, fmt.Errorf("config: invalid secret name %q (want UPPER_SNAKE_CASE)", k)
+		}
+		if v == "" {
+			return nil, fmt.Errorf("config: secret %q has an empty value", k)
+		}
+	}
+
+	current, err := loadSecrets(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	for k, v := range updates {
+		current[k] = v
+	}
+	names := make([]string, 0, len(current))
+	for k := range current {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+
+	var buf bytes.Buffer
+	for _, k := range names {
+		line, err := yaml.Marshal(map[string]string{k: current[k]})
+		if err != nil {
+			return nil, fmt.Errorf("config: marshal secret %q: %w", k, err)
+		}
+		buf.Write(line)
+	}
+
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		return nil, fmt.Errorf("config: create secrets dir: %w", err)
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, buf.Bytes(), 0o600); err != nil {
+		return nil, fmt.Errorf("config: write secrets tmp: %w", err)
+	}
+	// WriteFile does not chmod an existing tmp; force the mode (G2.5).
+	if err := os.Chmod(tmp, 0o600); err != nil {
+		return nil, fmt.Errorf("config: chmod secrets tmp: %w", err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		if rmErr := os.Remove(tmp); rmErr != nil && !os.IsNotExist(rmErr) {
+			return nil, fmt.Errorf("config: rename secrets: %w (cleanup failed: %v)", err, rmErr)
+		}
+		return nil, fmt.Errorf("config: rename secrets: %w", err)
+	}
+	return names, nil
 }

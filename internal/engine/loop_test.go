@@ -2373,3 +2373,85 @@ func TestRealGenerate_CacheStoresRefinedOutput(t *testing.T) {
 		t.Error("P1 BUG: cache stored pre-refinement output, bypassing output_contract")
 	}
 }
+
+// --- secrets wiring: keys must reach the wire from data/secrets.yaml ---
+func writeEngineSecretsConfig(t *testing.T, secretsYAML string) *config.Config {
+	t.Helper()
+	dir := t.TempDir()
+	secretsPath := filepath.Join(dir, "secrets.yaml")
+	if err := os.WriteFile(secretsPath, []byte(secretsYAML), 0o600); err != nil {
+		t.Fatalf("write secrets: %v", err)
+	}
+	settings := fmt.Sprintf(`
+providers:
+  default: test-provider
+routing:
+  fallback_chain: [test-provider]
+paths:
+  memory_dir: %q
+  outputs_dir: %q
+  logs_dir: %q
+  cache_dir: %q
+  secrets_file: %q
+logging:
+  file: %q
+`, dir, dir, dir, dir, secretsPath, filepath.Join(dir, "logs", "ai_loop.log"))
+	sp := filepath.Join(dir, "settings.yaml")
+	if err := os.WriteFile(sp, []byte(settings), 0o600); err != nil {
+		t.Fatalf("write settings: %v", err)
+	}
+	cfg, err := config.Load(context.Background(), sp)
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	return cfg
+}
+
+func TestRealGenerate_APIKeyFromSecretsFile(t *testing.T) {
+	var gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"choices": []map[string]string{{"text": "ok"}},
+		})
+	}))
+	defer srv.Close()
+
+	cfg := writeEngineSecretsConfig(t, "AILOOP_TEST_PROVIDER_API_KEY: sk-***\n")
+	eng, _ := newTestEngineWithRealRouter(t, srv.URL)
+	eng.SetConfig(cfg)
+
+	p := makePipelineForGenerate("secrets_key_test", "plan", "plan_out")
+	if _, err := eng.Run(context.Background(), p); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if gotAuth != "Bearer sk-***" {
+		t.Fatalf("Authorization = %q, want Bearer sk-*** (key must come from the secrets file)", gotAuth)
+	}
+}
+
+func TestRealHTTPPost_WebhookSecretFromSecretsFile(t *testing.T) {
+	var sig string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sig = r.Header.Get("X-Webhook-Signature")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+	t.Setenv("TEST_WEBHOOK_URL", srv.URL)
+
+	cfg := writeEngineSecretsConfig(t, "AILOOP_WEBHOOK_SIGNING_KEY: sk-***\n")
+	cfg.Webhooks.SecretEnvVar = "AILOOP_WEBHOOK_SIGNING_KEY"
+	eng := NewEngine()
+	eng.SetConfig(cfg)
+
+	p := &Pipeline{Name: "secrets_webhook_test", Limits: Limits{RequireReview: false}}
+	stage := Stage{ID: "publish", Action: "http_post", EndpointEnv: "TEST_WEBHOOK_URL"}
+	if _, err := eng.realHTTPPost(context.Background(), p, stage, map[string]string{"x": "y"}); err != nil {
+		t.Fatalf("realHTTPPost: %v", err)
+	}
+	if !strings.HasPrefix(sig, "sha256=") {
+		t.Fatalf("signature = %q, want sha256=… (HMAC secret must come from the secrets file)", sig)
+	}
+}

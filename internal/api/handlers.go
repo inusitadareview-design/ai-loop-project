@@ -427,3 +427,46 @@ func (h *handlers) updatePipelineSchedule(w http.ResponseWriter, r *http.Request
 		"enabled":  req.Enabled,
 	})
 }
+
+// --- Secrets (write-only; values never leave the process) -------------
+
+type putSecretsRequest struct {
+	Secrets map[string]string `json:"secrets"`
+}
+
+// putSecrets merges secrets into the secrets file at 0600 (G2.5). The
+// response carries NAMES only (G2.1/G2.8). The running Config is immutable,
+// so a restart is required before the new values reach any consumer.
+func (h *handlers) putSecrets(w http.ResponseWriter, r *http.Request) {
+	var req putSecretsRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("api: invalid JSON: %w", err))
+		return
+	}
+
+	names, err := config.SaveSecrets(r.Context(), h.cfg.Paths.SecretsFile, req.Secrets)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("api: save secrets: %w", err))
+		return
+	}
+
+	log.Info().
+		Int("count", len(names)).
+		Msg("api: secrets written at 0600; restart required to apply")
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":           "ok",
+		"names":            names,
+		"restart_required": true,
+	})
+}
+
+// getSecrets lists which secret NAMES exist — never their values.
+func (h *handlers) getSecrets(w http.ResponseWriter, r *http.Request) {
+	names, err := config.SecretNames(r.Context(), h.cfg.Paths.SecretsFile)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, fmt.Errorf("api: read secret names: %w", err))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"names": names})
+}
