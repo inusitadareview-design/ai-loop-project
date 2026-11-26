@@ -1,41 +1,61 @@
-/* Design Tokens — Sprint 19a (UI/UX Modernization)
- * 
- * Dark mode is the default. Light mode via [data-theme="light"].
- * Components must use these variables instead of hardcoded hex codes.
+/* Design Tokens — Sprint 19a foundation, extended by Sprint 19f-p1a.
  *
- * NOTE: App.css still has hardcoded colors — migration to tokens is a
- * follow-up task (Sprint 19a polish), not a blocker for the toggle.
+ * Dark mode is the default. Light mode via [data-theme="light"].
+ * Components MUST use these variables instead of hardcoded hex codes.
+ *
+ * SUBJECT PALETTE — "night operations console": a deep indigo-black field
+ * carrying the largest surfaces, electric azure as the dominant accent,
+ * iris/violet for AI-generated content, and a telemetry cyan. Semantic
+ * emerald/amber/rose map to budget safety, caution and hard stops.
+ *
+ * GOTCHA: --transition-fast/base/slow are BARE DURATIONS (no easing).
+ * Valid inside the `transition` shorthand as a duration slot only.
+ * Use --ease-* tokens when an explicit curve is needed.
  */
 
 :root {
-  /* Dark mode (default) */
-  --color-bg-primary: #0f172a;
-  --color-bg-secondary: #1e293b;
-  --color-bg-tertiary: #334155;
-  --color-text-primary: #f8fafc;
-  --color-text-secondary: #e2e8f0;
-  --color-text-muted: #94a3b8;
-  --color-text-tertiary: #94a3b8;  /* alias for muted, used by .app-subtitle */
-  --color-border: #334155;
-  --color-accent: #3b82f6;
-  --color-accent-hover: #2563eb;
-  --color-success: #10b981;
-  --color-success-bg: #065f46;
-  --color-warning: #f59e0b;
-  --color-warning-bg: #92400e;
-  --color-error: #ef4444;
-  --color-error-bg: #7f1d1d;
-  --color-info: #3b82f6;
-  --color-info-bg: #1e3a8a;
+  /* ---------- Dark mode (default) ---------- */
 
-  /* Spacing */
+  /* Tonal surface stack: each step is a real elevation, not a border. */
+  --color-bg-primary: #080b16;      /* app field — deepest */
+  --color-bg-secondary: #0e1322;    /* widget surface */
+  --color-bg-tertiary: #171f33;     /* inset / header strip */
+  --surface-elevated: #1c2438;      /* hovered widget, dropdown */
+  --surface-overlay: #101728;       /* modal / drawer body */
+  --surface-scrim: rgba(4, 6, 14, 0.72);
+  --surface-hairline: rgba(148, 178, 255, 0.10); /* specular top edge */
+  --surface-shimmer: rgba(148, 178, 255, 0.14);  /* skeleton highlight */
+
+  --color-text-primary: #f6f8fc;
+  --color-text-secondary: #dfe6f2;
+  --color-text-muted: #93a1bd;
+  --color-text-tertiary: #93a1bd;   /* alias for muted, used by .app-subtitle */
+  --color-border: #232c44;
+
+  --color-accent: #3b82f6;          /* electric azure — dominant */
+  --color-accent-hover: #2563eb;
+  --color-iris: #7c5cff;            /* AI / generated content */
+  --color-telemetry: #22d3ee;       /* live signal */
+  --color-signal: #a3e635;          /* active / running */
+
+  --color-success: #10b981;
+  --color-success-bg: #06382c;
+  --color-warning: #f59e0b;
+  --color-warning-bg: #3d2708;
+  --color-error: #f4544f;
+  --color-error-bg: #43111a;
+  --color-info: #38bdf8;
+  --color-info-bg: #0b2c4d;
+
+  /* ---------- Spacing ---------- */
   --spacing-xs: 0.25rem;
   --spacing-sm: 0.5rem;
   --spacing-md: 1rem;
   --spacing-lg: 1.5rem;
   --spacing-xl: 2rem;
+  --spacing-2xl: 3rem;
 
-  /* Typography */
+  /* ---------- Typography ---------- */
   --font-family-base: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   --font-family-mono: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
   --font-size-xs: 0.75rem;
@@ -44,45 +64,128 @@
   --font-size-lg: 1.25rem;
   --font-size-xl: 1.5rem;
   --font-size-2xl: 1.875rem;
+  --font-size-display: 2.25rem;     /* KPI numerals */
+  --font-size-hero: 3rem;
+  --letter-spacing-tight: -0.022em;
+  --letter-spacing-wide: 0.08em;
 
-  /* Borders */
-  --border-radius-sm: 0.25rem;
-  --border-radius-md: 0.375rem;
-  --border-radius-lg: 0.5rem;
+  /* ---------- Radius scale (macOS-soft, widget-grade) ---------- */
+  --border-radius-xs: 0.375rem;
+  --border-radius-sm: 0.5rem;
+  --border-radius-md: 0.75rem;
+  --border-radius-lg: 1rem;
+  --border-radius-xl: 1.25rem;
+  --border-radius-2xl: 1.75rem;
   --border-radius-full: 9999px;
 
-  /* Shadows */
-  --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
-  --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.1);
-  --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.1);
+  /* ---------- Elevation: diffuse shadow + specular hairline ---------- */
+  --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.40);
+  --shadow-md: 0 4px 10px -2px rgba(0, 0, 0, 0.50);
+  --shadow-lg: 0 18px 40px -12px rgba(0, 0, 0, 0.70);
+  --elevation-1: 0 1px 2px rgba(0, 0, 0, 0.40), inset 0 1px 0 var(--surface-hairline);
+  --elevation-2: 0 10px 28px -14px rgba(0, 0, 0, 0.80), inset 0 1px 0 var(--surface-hairline);
+  --elevation-3: 0 32px 70px -20px rgba(0, 0, 0, 0.85), inset 0 1px 0 var(--surface-hairline);
+  --glow-accent: 0 0 0 1px rgba(59, 130, 246, 0.35), 0 8px 26px -10px rgba(59, 130, 246, 0.55);
+  --glow-success: 0 0 18px -4px rgba(16, 185, 129, 0.60);
 
-  /* Transitions */
+  /* ---------- Gradients (real hue travel, not tint-on-tint) ---------- */
+  --gradient-hero: radial-gradient(120% 140% at 12% 0%, #7c5cff 0%, #3b82f6 42%, #0b1024 100%);
+  --gradient-accent: linear-gradient(96deg, #3b82f6 0%, #7c5cff 58%, #22d3ee 100%);
+  --gradient-safe: linear-gradient(90deg, #0ea5a4 0%, #10b981 55%, #a3e635 100%);
+  --gradient-caution: linear-gradient(90deg, #f59e0b 0%, #fb923c 100%);
+  --gradient-critical: linear-gradient(90deg, #f4544f 0%, #e879f9 100%);
+  --gradient-track: linear-gradient(180deg, #0a0f1e 0%, #131a2c 100%);
+
+  /* ---------- Chart hues: separable by luminance as well as hue ---------- */
+  --chart-1: #3b82f6;
+  --chart-2: #7c5cff;
+  --chart-3: #22d3ee;
+  --chart-4: #a3e635;
+  --chart-5: #f59e0b;
+  --chart-6: #f4544f;
+  --chart-7: #e879f9;
+  --chart-8: #94a3b8;
+
+  /* ---------- Motion ---------- */
   --transition-fast: 150ms;
   --transition-base: 200ms;
   --transition-slow: 300ms;
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --blur-overlay: 18px;
+
+  /* ---------- Button fills ----------
+    The semantic --color-success/warning/error are tuned for TEXT on a dark
+    surface, not as a fill behind white text (white on #10b981 is ~2.2:1).
+    These solids are AA-safe with --btn-on-solid in BOTH themes.
+    Tonal variants reference theme vars, so they follow the toggle for free. */
+  --btn-primary-bg: #2563eb;
+  --btn-primary-bg-hover: #1d4ed8;
+  --btn-success-bg: #047857;
+  --btn-success-bg-hover: #065f46;
+  --btn-warning-bg: #b45309;
+  --btn-warning-bg-hover: #92400e;
+  --btn-danger-bg: #dc2626;
+  --btn-danger-bg-hover: #b91c1c;
+  --btn-on-solid: #ffffff;
+  --btn-tonal-bg: var(--color-bg-tertiary);
+  --btn-tonal-bg-hover: var(--surface-elevated);
+  --btn-tonal-text: var(--color-text-secondary);
 }
 
 [data-theme="light"] {
-  --color-bg-primary: #ffffff;
-  --color-bg-secondary: #f8fafc;
-  --color-bg-tertiary: #e2e8f0;
-  --color-text-primary: #0f172a;
+  --color-bg-primary: #f4f6fb;
+  --color-bg-secondary: #ffffff;
+  --color-bg-tertiary: #eaeef7;
+  --surface-elevated: #ffffff;
+  --surface-overlay: #ffffff;
+  --surface-scrim: rgba(15, 23, 42, 0.42);
+  --surface-hairline: rgba(255, 255, 255, 0.90);
+  --surface-shimmer: rgba(37, 99, 235, 0.10);
+
+  --color-text-primary: #0b1024;
   --color-text-secondary: #1e293b;
-  --color-text-muted: #64748b;
-  --color-text-tertiary: #64748b;
-  --color-border: #cbd5e1;
+  --color-text-muted: #5b6880;
+  --color-text-tertiary: #5b6880;
+  --color-border: #d5dced;
+
   --color-accent: #2563eb;
   --color-accent-hover: #1d4ed8;
-  --color-success: #059669;
+  --color-iris: #6d3ff2;
+  --color-telemetry: #0891b2;
+  --color-signal: #4d7c0f;
+
+  --color-success: #047857;
   --color-success-bg: #d1fae5;
-  --color-warning: #d97706;
+  --color-warning: #b45309;
   --color-warning-bg: #fef3c7;
   --color-error: #dc2626;
   --color-error-bg: #fee2e2;
-  --color-info: #2563eb;
+  --color-info: #1d4ed8;
   --color-info-bg: #dbeafe;
 
-  --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
-  --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06);
-  --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05);
+  --shadow-sm: 0 1px 2px 0 rgba(15, 23, 42, 0.06);
+  --shadow-md: 0 4px 10px -2px rgba(15, 23, 42, 0.10), 0 2px 4px -2px rgba(15, 23, 42, 0.06);
+  --shadow-lg: 0 18px 40px -14px rgba(15, 23, 42, 0.18), 0 4px 8px -4px rgba(15, 23, 42, 0.08);
+  --elevation-1: 0 1px 2px rgba(15, 23, 42, 0.06), inset 0 1px 0 var(--surface-hairline);
+  --elevation-2: 0 10px 26px -14px rgba(15, 23, 42, 0.22), inset 0 1px 0 var(--surface-hairline);
+  --elevation-3: 0 32px 70px -22px rgba(15, 23, 42, 0.28), inset 0 1px 0 var(--surface-hairline);
+  --glow-accent: 0 0 0 1px rgba(37, 99, 235, 0.28), 0 8px 24px -12px rgba(37, 99, 235, 0.45);
+  --glow-success: 0 0 16px -6px rgba(4, 120, 87, 0.45);
+
+  --gradient-hero: radial-gradient(120% 140% at 12% 0%, #6d3ff2 0%, #2563eb 44%, #dbe6ff 100%);
+  --gradient-accent: linear-gradient(96deg, #2563eb 0%, #6d3ff2 58%, #0891b2 100%);
+  --gradient-safe: linear-gradient(90deg, #0d9488 0%, #047857 55%, #4d7c0f 100%);
+  --gradient-caution: linear-gradient(90deg, #b45309 0%, #ea580c 100%);
+  --gradient-critical: linear-gradient(90deg, #dc2626 0%, #c026d3 100%);
+  --gradient-track: linear-gradient(180deg, #e6ebf5 0%, #f2f5fb 100%);
+
+  --chart-1: #2563eb;
+  --chart-2: #6d3ff2;
+  --chart-3: #0891b2;
+  --chart-4: #4d7c0f;
+  --chart-5: #b45309;
+  --chart-6: #dc2626;
+  --chart-7: #c026d3;
+  --chart-8: #64748b;
 }

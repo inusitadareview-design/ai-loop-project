@@ -10,10 +10,18 @@ interface PipelineEditorProps {
   onSaved: () => void
 }
 
-// Regex para validação de nome (G2.2: previne path traversal)
+// Pipeline name validation (G2.2: prevents path traversal).
 const NAME_REGEX = /^[a-z0-9][a-z0-9_-]{0,63}$/
 
-const ACTION_OPTIONS = ['generate', 'self_review', 'http_post'] as const
+const ACTION_OPTIONS = ['generate', 'self_review', 'http_post', 'web_fetch', 'git_publish'] as const
+
+// Actions whose per-stage config fields this editor can actually edit. The
+// other two are LISTED so an existing pipeline is represented faithfully —
+// a controlled select whose value matches no option silently misreports the
+// action and drops it on interaction (P2). They stay unselectable until
+// 21f-p2 adds their config fields, so no invalid pipeline can be created.
+
+const EDITABLE_ACTIONS: readonly string[] = ['generate', 'self_review', 'http_post']
 
 const DEFAULT_STAGE: Stage = {
   id: '',
@@ -31,7 +39,7 @@ const DEFAULT_PIPELINE: Pipeline = {
   description: '',
   schedule: { enabled: false, cron: '' },
   model: {
-    preferred: 'omniroute/llama-3.8b-instruct',
+    preferred: 'google/gemma-4-31b-it:free',
     fallbacks: [],
     max_tokens: 2048,
     temperature: 0.4,
@@ -335,7 +343,7 @@ export default function PipelineEditor({ pipeline, onClose, onSaved }: PipelineE
                   type="text"
                   value={form.model.preferred}
                   onChange={(e) => updateField('model', { ...form.model, preferred: e.target.value })}
-                  placeholder="omniroute/llama-3.8b-instruct"
+                  placeholder="google/gemma-4-31b-it:free"
                   required
                 />
                 </div>
@@ -347,7 +355,7 @@ export default function PipelineEditor({ pipeline, onClose, onSaved }: PipelineE
                         type="text"
                         value={fb}
                         onChange={(e) => updateFallback(i, e.target.value)}
-                        placeholder="openrouter/meta-llama/llama-3.1-8b-instruct:free"
+                        placeholder="meta-llama/llama-3.3-70b-instruct:free"
                         />
                         <button type="button" className="btn btn--ghost" onClick={() => removeFallback(i)}>
                         Remove
@@ -420,7 +428,7 @@ export default function PipelineEditor({ pipeline, onClose, onSaved }: PipelineE
                             onChange={(e) => updateStage(i, 'action', e.target.value)}
                         >
                             {ACTION_OPTIONS.map((a) => (
-                            <option key={a} value={a}>{a}</option>
+                            <option key={a} value={a} disabled={!EDITABLE_ACTIONS.includes(a)}>{a}</option>
                             ))}
                         </select>
                         </div>

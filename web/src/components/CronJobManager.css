@@ -1,35 +1,36 @@
 /* =========================================================================
-   CronJobManager — collapsible list of scheduled pipelines (Sprint 15 15b-frontend)
-   Design system aligned with App.css (slate dark theme).
+   CronJobManager — collapsible list of scheduled pipelines (Sprint 15 15b)
+   Migrated to design tokens in Sprint 19f-p2c: follows the theme toggle.
    ========================================================================= */
 
 .cron-manager {
-  background-color: #1e293b;
-  border: 1px solid #334155;
-  border-radius: 0.5rem;
-  margin-bottom: 1.5rem;
+  background-color: var(--color-bg-secondary);
+  border: 1px solid var(--color-border);
+  border-radius: var(--border-radius-xl);
+  margin-bottom: var(--spacing-lg);
   overflow: hidden;
+  box-shadow: var(--elevation-2);
 }
 
 .cron-manager-header {
   display: flex;
   align-items: center;
   gap: 0.75rem;
-  padding: 0.75rem 1rem;
-  border-bottom: 1px solid #334155;
-  background-color: #1a2438;
+  padding: 0.875rem var(--spacing-md);
+  border-bottom: 1px solid var(--color-border);
+  background-color: var(--color-bg-tertiary);
 }
 
 .cron-manager-toggle {
   flex: 1;
   display: flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: var(--spacing-sm);
   background: none;
   border: none;
   color: inherit;
   font-family: inherit;
-  font-size: 0.875rem;
+  font-size: var(--font-size-sm);
   font-weight: 600;
   cursor: pointer;
   padding: 0;
@@ -37,63 +38,64 @@
 }
 
 .cron-manager-toggle:hover .cron-manager-title {
-  color: #f8fafc;
+  color: var(--color-text-primary);
 }
 
 .cron-manager-title {
   display: inline-flex;
   align-items: center;
-  gap: 0.5rem;
-  color: #e2e8f0;
-  transition: color 0.15s;
+  gap: var(--spacing-sm);
+  color: var(--color-text-secondary);
+  transition: color var(--transition-fast);
 }
 
 .cron-manager-count {
-  background-color: #3b82f6;
-  color: #fff;
+  background-color: var(--btn-primary-bg);
+  color: var(--btn-on-solid);
   font-size: 0.6875rem;
-  padding: 0.0625rem 0.5rem;
-  border-radius: 9999px;
+  padding: 0.0625rem var(--spacing-sm);
+  border-radius: var(--border-radius-full);
   font-weight: 700;
+  font-variant-numeric: tabular-nums;
 }
 
 .cron-manager-chevron {
-  color: #94a3b8;
-  font-size: 0.875rem;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
 }
 
 .cron-manager-timezone {
-  font-size: 0.75rem;
-  color: #94a3b8;
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
   flex-shrink: 0;
 }
 
 .cron-manager-timezone code {
-  background-color: #334155;
-  color: #cbd5e1;
+  background-color: var(--color-bg-secondary);
+  color: var(--color-text-secondary);
   padding: 0.0625rem 0.375rem;
-  border-radius: 0.25rem;
-  font-family: 'SFMono-Regular', Consolas, monospace;
+  border-radius: var(--border-radius-xs);
+  font-family: var(--font-family-mono);
   font-size: 0.6875rem;
 }
 
 .cron-manager-body {
-  padding: 0.75rem 1rem;
+  padding: 0.875rem var(--spacing-md);
 }
 
 .cron-manager-status,
 .cron-manager-empty {
   font-size: 0.8125rem;
-  color: #64748b;
+  color: var(--color-text-muted);
   font-style: italic;
-  padding: 0.25rem 0;
+  padding: var(--spacing-xs) 0;
 }
 
 .cron-manager-error {
-  background-color: #7f1d1d;
-  color: #fca5a5;
-  padding: 0.5rem 0.75rem;
-  border-radius: 0.375rem;
+  background-color: var(--color-error-bg);
+  color: var(--color-error);
+  padding: var(--spacing-sm) 0.75rem;
+  border-radius: var(--border-radius-sm);
   font-size: 0.8125rem;
 }
 
@@ -101,7 +103,7 @@
   list-style: none;
   display: flex;
   flex-direction: column;
-  gap: 0.5rem;
+  gap: var(--spacing-sm);
   margin: 0;
   padding: 0;
 }
@@ -109,52 +111,52 @@
 .cron-manager-item {
   display: flex;
   align-items: center;
-  gap: 1rem;
+  gap: var(--spacing-md);
   padding: 0.625rem 0.75rem;
-  background-color: #0f172a;
-  border: 1px solid #334155;
-  border-radius: 0.375rem;
-  transition: border-color 0.15s;
+  background-color: var(--color-bg-primary);
+  border: 1px solid var(--color-border);
+  border-radius: var(--border-radius-md);
+  transition: border-color var(--transition-fast), background-color var(--transition-fast);
 }
 
 .cron-manager-item:hover {
-  border-color: #475569;
+  border-color: var(--color-accent);
 }
 
 .cron-manager-item-main {
   flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 0.25rem;
+  gap: var(--spacing-xs);
   min-width: 0;
 }
 
 .cron-manager-name {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
-  font-size: 0.875rem;
+  gap: var(--spacing-sm);
+  font-size: var(--font-size-sm);
   font-weight: 600;
-  color: #f8fafc;
+  color: var(--color-text-primary);
 }
 
 .cron-manager-flag {
   font-size: 0.625rem;
   font-weight: 600;
   padding: 0.0625rem 0.375rem;
-  border-radius: 0.25rem;
+  border-radius: var(--border-radius-full);
   text-transform: uppercase;
-  letter-spacing: 0.05em;
+  letter-spacing: var(--letter-spacing-wide);
 }
 
 .cron-manager-flag--locked {
-  background-color: #92400e;
-  color: #fcd34d;
+  background-color: var(--color-warning-bg);
+  color: var(--color-warning);
 }
 
 .cron-manager-flag--paused {
-  background-color: #7f1d1d;
-  color: #fca5a5;
+  background-color: var(--color-error-bg);
+  color: var(--color-error);
 }
 
 .cron-manager-meta {
@@ -162,22 +164,23 @@
   align-items: center;
   gap: 0.75rem;
   flex-wrap: wrap;
-  font-size: 0.75rem;
-  color: #94a3b8;
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
 }
 
 .cron-manager-cron {
-  background-color: #334155;
-  color: #cbd5e1;
+  background-color: var(--color-bg-tertiary);
+  color: var(--color-text-secondary);
   padding: 0.0625rem 0.375rem;
-  border-radius: 0.25rem;
-  font-family: 'SFMono-Regular', Consolas, monospace;
+  border-radius: var(--border-radius-xs);
+  font-family: var(--font-family-mono);
   font-size: 0.6875rem;
 }
 
 .cron-manager-next strong {
-  color: #6ee7b7;
+  color: var(--color-success);
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
 /* iOS-style toggle switch */
@@ -199,9 +202,9 @@
   position: absolute;
   cursor: pointer;
   inset: 0;
-  background-color: #475569;
-  border-radius: 9999px;
-  transition: background-color 0.2s;
+  background-color: var(--color-border);
+  border-radius: var(--border-radius-full);
+  transition: background-color var(--transition-base);
 }
 
 .cron-manager-switch-slider::before {
@@ -211,17 +214,22 @@
   width: 14px;
   left: 3px;
   bottom: 3px;
-  background-color: #f8fafc;
-  border-radius: 50%;
-  transition: transform 0.2s;
+  background-color: var(--btn-on-solid);
+  border-radius: var(--border-radius-full);
+  transition: transform var(--transition-base) var(--ease-spring);
 }
 
 .cron-manager-switch input:checked + .cron-manager-switch-slider {
-  background-color: #10b981;
+  background-color: var(--color-success);
 }
 
 .cron-manager-switch input:checked + .cron-manager-switch-slider::before {
   transform: translateX(16px);
+}
+
+.cron-manager-switch input:focus-visible + .cron-manager-switch-slider {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
 }
 
 .cron-manager-switch input:disabled + .cron-manager-switch-slider {
@@ -229,8 +237,4 @@
   cursor: not-allowed;
 }
 
-/* Button size variant (reuse .btn--small from PipelineEditor.css if not already in App.css) */
-.btn--small {
-  padding: 0.25rem 0.625rem;
-  font-size: 0.75rem;
-}
+/* .btn--small is defined once in App.css — the local duplicate was removed. */
