@@ -19,6 +19,8 @@ func writeMinimalSettings(t *testing.T) string {
 routing:
   fallback_chain:
     - omniroute
+logging:
+  file: ` + filepath.Join(dataDir, "logs", "ai_loop.log") + `
 paths:
   memory_dir: ` + filepath.Join(dataDir, "memory") + `
   outputs_dir: ` + filepath.Join(dataDir, "outputs") + `
@@ -139,5 +141,26 @@ func TestRun_SucceedsWithValidSettings(t *testing.T) {
 
 	if err := run(); err != nil {
 		t.Fatalf("run(): %v", err)
+	}
+}
+
+// TestRun_KeepsLogsInsideTheFixture guards G2.2: without an explicit
+// logging.file the config default is RELATIVE, so observability.New created
+// cmd/ailoop/data/logs/ inside the source tree on every test run.
+func TestRun_KeepsLogsInsideTheFixture(t *testing.T) {
+	path := writeMinimalSettings(t)
+	t.Setenv("AILOOP_SETTINGS", path)
+
+	prevArgs := os.Args
+	os.Args = []string{"ailoop", "--help"}
+	defer func() { os.Args = prevArgs }()
+
+	if err := run(); err != nil {
+		t.Fatalf("run(): %v", err)
+	}
+
+	logPath := filepath.Join(filepath.Dir(path), "data", "logs", "ai_loop.log")
+	if _, err := os.Stat(logPath); err != nil {
+		t.Fatalf("log must live inside the fixture temp dir, got: %v", err)
 	}
 }
