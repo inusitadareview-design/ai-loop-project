@@ -59,6 +59,19 @@ const (
 	maxDelay          = 30 * time.Second
 )
 
+// unknownProvider is logged when the caller did not supply a logical name.
+// It is deliberately NOT the URL: a URL in the provider field breaks every
+// grouping-by-provider view (I2).
+const unknownProvider = "unknown"
+
+// providerFor resolves the logical provider name for a URL.
+func providerFor(req CallRequest, url string) string {
+	if name, ok := req.Providers[url]; ok && strings.TrimSpace(name) != "" {
+		return name
+	}
+	return unknownProvider
+}
+
 // CallRequest describes an outbound HTTP call to an AI provider.
 type CallRequest struct {
 	PipelineID string
@@ -74,6 +87,12 @@ type CallRequest struct {
 	// Bodies maps each URL to its OWN payload. REQUIRED because model IDs
 	// AND payload shapes are provider-specific (G1.2).
 	Bodies map[string][]byte
+
+	// Providers maps each URL to its LOGICAL provider name ("omniroute",
+	// "openrouter"). I2 requires the log's provider field to carry the name,
+	// never the resolved URL. Absent entries log "unknown" — the endpoint is
+	// already recorded in its own `url` field, so nothing is lost.
+	Providers map[string]string
 
 	// Timeout is the per-attempt timeout, clamped to the remaining parent
 	// deadline so an attempt never outlives the request envelope.
@@ -118,12 +137,14 @@ func NewClient(tracer *observability.Tracer) *Client {
 	}
 }
 
-// transportFor returns a cached, tracer-wrapped transport for the URL.
-// The connection pool lives in baseTransport, so wrapping per URL does
-// not defeat pooling. Falls back to http.DefaultTransport when the Client
-// was built as a zero value (unit tests of pure helpers).
-func (c *Client) transportFor(url string) http.RoundTripper {
-	if v, ok := c.transports.Load(url); ok {
+// transportFor returns a cached, tracer-wrapped transport. The cache key
+// includes the provider name: a first call without the Providers map must not
+// permanently pin "unknown" onto a URL that a later call names correctly.
+// The connection pool lives in baseTransport, so wrapping per key does not
+// defeat pooling.
+func (c *Client) transportFor(url, provider string) http.RoundTripper {
+	key := provider + "|" + url
+	if v, ok := c.transports.Load(key); ok {
 		return v.(http.RoundTripper)
 	}
 	var base http.RoundTripper = c.baseTransport
@@ -132,9 +153,9 @@ func (c *Client) transportFor(url string) http.RoundTripper {
 	}
 	wrapped := base
 	if c.tracer != nil {
-		wrapped = c.tracer.WrapTransport(base, url)
+		wrapped = c.tracer.WrapTransport(base, provider)
 	}
-	actual, _ := c.transports.LoadOrStore(url, wrapped)
+	actual, _ := c.transports.LoadOrStore(key, wrapped)
 	return actual.(http.RoundTripper)
 }
 
@@ -336,7 +357,7 @@ func (c *Client) doOnce(ctx context.Context, req CallRequest, url string) (*http
 	}
 	httpReq.Header.Set("Accept", "application/json")
 
-	client := &http.Client{Transport: c.transportFor(url)}
+	client := &http.Client{Transport: c.transportFor(url, providerFor(req, url))}
 
 	start := time.Now()
 	resp, err := client.Do(httpReq)

@@ -30,8 +30,11 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/SEU_USUARIO/ai-loop-project/internal/events"
 )
 
 // maxLogBodyBytes caps how much of a response body is recorded in the
@@ -66,6 +69,38 @@ var sensitiveHeaderKeys = map[string]bool{
 // instrument each HTTP client that talks to an AI provider.
 type Tracer struct {
 	logger *Logger
+
+	// Optional live sink. Guarded because SetBroadcaster runs after the
+	// transports are already built (the hub is created inside api.NewServer).
+	mu          sync.RWMutex
+	broadcaster events.Broadcaster
+}
+
+// SetBroadcaster attaches a live event sink. Optional and safe to call after
+// WrapTransport: transports hold the *Tracer, not a copy of its fields.
+func (t *Tracer) SetBroadcaster(b events.Broadcaster) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	t.broadcaster = b
+	t.mu.Unlock()
+}
+
+// live emits a metadata-only event. NEVER send response bodies or headers:
+// the WebSocket has no authentication yet (G2.4) and bodies carry article
+// content. Bodies stay on demand via GET /logs?include_body=true (G2.1).
+func (t *Tracer) live(eventType string, payload map[string]any) {
+	if t == nil {
+		return
+	}
+	t.mu.RLock()
+	b := t.broadcaster
+	t.mu.RUnlock()
+	if b == nil {
+		return
+	}
+	b.Broadcast(eventType, payload)
 }
 
 // NewTracer builds a Tracer wired to the project's Logger. The logger
@@ -82,7 +117,7 @@ func NewTracer(logger *Logger) *Tracer {
 type TracingTransport struct {
 	base     http.RoundTripper
 	provider string
-	logger   *Logger
+	tracer   *Tracer
 }
 
 // WrapTransport returns an http.RoundTripper that delegates to `base`
@@ -102,7 +137,7 @@ func (t *Tracer) WrapTransport(base http.RoundTripper, provider string) http.Rou
 	return &TracingTransport{
 		base:     base,
 		provider: provider,
-		logger:   t.logger,
+		tracer:   t,
 	}
 }
 
@@ -158,7 +193,7 @@ func (tr *TracingTransport) RoundTrip(req *http.Request) (*http.Response, error)
 			// We cannot silently drop the read error — surface it as a
 			// placeholder body so the log records what happened, but
 			// the caller still gets the response with a failed body.
-			respBodyBytes = []byte(fmt.Sprintf("[tracer: failed to read response body: %v]", readErr))
+			respBodyBytes = fmt.Appendf(nil, "[tracer: failed to read response body: %v]", readErr)
 		} else {
 			respBodyBytes = b
 		}
@@ -177,7 +212,7 @@ func (tr *TracingTransport) logRequest(
 	reqBody []byte,
 	traceID, pipelineID string,
 ) {
-	l := tr.logger.Root()
+	l := tr.tracer.logger.Root()
 	ev := l.Info().
 		Str("event", "http_request").
 		Str("provider", tr.provider).
@@ -195,6 +230,15 @@ func (tr *TracingTransport) logRequest(
 	}
 
 	ev.Msg("outgoing HTTP request")
+
+	tr.tracer.live("http_request", map[string]any{
+		"provider":           tr.provider,
+		"method":             req.Method,
+		"url":                req.URL.String(),
+		"request_tokens_est": estimateTokens(string(reqBody)),
+		"pipeline_id":        pipelineID,
+		"trace_id":           traceID,
+	})
 }
 
 // logResponse emits the http_response event. Body is truncated to
@@ -214,7 +258,7 @@ func (tr *TracingTransport) logResponse(
 		truncated = true
 	}
 
-	l := tr.logger.Root()
+	l := tr.tracer.logger.Root()
 	ev := l.Info().
 		Str("event", "http_response").
 		Str("provider", tr.provider).
@@ -234,6 +278,17 @@ func (tr *TracingTransport) logResponse(
 	}
 
 	ev.Msg("HTTP response received")
+
+	tr.tracer.live("http_response", map[string]any{
+		"provider":                tr.provider,
+		"method":                  req.Method,
+		"response_status":         resp.StatusCode,
+		"response_latency_ms":     latency.Milliseconds(),
+		"response_bytes":          int64(len(body)),
+		"response_body_truncated": truncated,
+		"pipeline_id":             pipelineID,
+		"trace_id":                traceID,
+	})
 }
 
 // logError emits the http_error event for network-level failures
@@ -246,7 +301,7 @@ func (tr *TracingTransport) logError(
 	latency time.Duration,
 	traceID, pipelineID string,
 ) {
-	l := tr.logger.Root()
+	l := tr.tracer.logger.Root()
 	ev := l.Error().
 		Str("event", "http_error").
 		Str("provider", tr.provider).
@@ -263,6 +318,15 @@ func (tr *TracingTransport) logError(
 	}
 
 	ev.Msg("HTTP request failed")
+
+	tr.tracer.live("http_error", map[string]any{
+		"provider":            tr.provider,
+		"method":              req.Method,
+		"response_latency_ms": latency.Milliseconds(),
+		"error":               err.Error(),
+		"pipeline_id":         pipelineID,
+		"trace_id":            traceID,
+	})
 }
 
 // sanitizeHeaders returns a copy of the headers with sensitive keys
