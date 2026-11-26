@@ -111,6 +111,15 @@ func newTestEnv(t *testing.T) *testEnv {
 	}
 }
 
+// withLoopbackOrigin stamps a state-changing request as a legitimate
+// same-origin loopback client (G2.4/D8). httptest.NewRequest defaults
+// Host to example.com and sends no Origin; without this the security
+// middleware 403s before the handler runs.
+func withLoopbackOrigin(req *http.Request) {
+	req.Host = "127.0.0.1:8080"
+	req.Header.Set("Origin", "http://127.0.0.1:8080")
+}
+
 // --- Health & Version -------------------------------------------------
 
 func TestHealth_Returns200(t *testing.T) {
@@ -310,6 +319,7 @@ func TestResetPipelineFailures_Success(t *testing.T) {
 	}
 
 	req := httptest.NewRequest("DELETE", "/api/v1/pipelines/news_blog/failures", nil)
+	withLoopbackOrigin(req)
 	rec := httptest.NewRecorder()
 	e.server.Router().ServeHTTP(rec, req)
 
@@ -336,6 +346,7 @@ func TestResetPipelineFailures_NotPaused(t *testing.T) {
 	}
 
 	req := httptest.NewRequest("DELETE", "/api/v1/pipelines/news_blog/failures", nil)
+	withLoopbackOrigin(req)
 	rec := httptest.NewRecorder()
 	e.server.Router().ServeHTTP(rec, req)
 
@@ -356,6 +367,7 @@ func TestResetPipelineFailures_NotFound(t *testing.T) {
 	e := newTestEnv(t)
 
 	req := httptest.NewRequest("DELETE", "/api/v1/pipelines/nonexistent/failures", nil)
+	withLoopbackOrigin(req)
 	rec := httptest.NewRecorder()
 	e.server.Router().ServeHTTP(rec, req)
 

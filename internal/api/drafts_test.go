@@ -57,6 +57,7 @@ func TestApproveDraft_WithEndpointEnv_PublishesToWebhook(t *testing.T) {
 	})
 
 	req := httptest.NewRequest("POST", "/api/v1/drafts/news_blog.123/approve", nil)
+	withLoopbackOrigin(req)
 	rec := httptest.NewRecorder()
 	e.server.Router().ServeHTTP(rec, req)
 
@@ -98,6 +99,7 @@ func TestApproveDraft_WithEndpointEnv_Webhook4xx_KeepsDraft(t *testing.T) {
 	})
 
 	req := httptest.NewRequest("POST", "/api/v1/drafts/news_blog.123/approve", nil)
+	withLoopbackOrigin(req)
 	rec := httptest.NewRecorder()
 	e.server.Router().ServeHTTP(rec, req)
 
@@ -128,6 +130,7 @@ func TestApproveDraft_NoEndpointEnv_LegacyApproval(t *testing.T) {
 	})
 
 	req := httptest.NewRequest("POST", "/api/v1/drafts/legacy_pipeline.123/approve", nil)
+	withLoopbackOrigin(req)
 	rec := httptest.NewRecorder()
 	e.server.Router().ServeHTTP(rec, req)
 
@@ -162,6 +165,7 @@ func TestApproveDraft_MissingEnvVar_Returns502(t *testing.T) {
 	})
 
 	req := httptest.NewRequest("POST", "/api/v1/drafts/news_blog.123/approve", nil)
+	withLoopbackOrigin(req)
 	rec := httptest.NewRecorder()
 	e.server.Router().ServeHTTP(rec, req)
 
