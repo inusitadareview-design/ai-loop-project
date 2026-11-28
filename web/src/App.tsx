@@ -17,6 +17,7 @@ import ActivityFeed from './components/ActivityFeed'
 import { ConsoleSidebar, ROUTE_TITLES } from './components/ConsoleSidebar'
 import { useHashRoute } from './hooks/useHashRoute'
 import RunInspector from './components/RunInspector'
+import SecretsPanel from './components/SecretsPanel'
 
 type LoadStatus = 'loading' | 'ok' | 'error'
 
@@ -281,6 +282,8 @@ function App() {
           )}
 
           {route === 'budget' && <BudgetCard />}
+
+          {route === 'settings' && <SecretsPanel />}
         </div>
       </div>
 

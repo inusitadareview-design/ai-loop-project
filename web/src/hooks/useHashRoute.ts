@@ -5,7 +5,7 @@ import { useCallback, useEffect, useState } from 'react'
  * A router library would add npm surface for no benefit here (CVE history
  * v1.8.2), and the console has a handful of flat routes.
  */
-export type Route = 'dashboard' | 'pipelines' | 'runs' | 'drafts' | 'schedule' | 'budget'
+export type Route = 'dashboard' | 'pipelines' | 'runs' | 'drafts' | 'schedule' | 'budget' | 'settings'
 
 export const ROUTES: readonly Route[] = [
   'dashboard',
@@ -14,6 +14,7 @@ export const ROUTES: readonly Route[] = [
   'drafts',
   'schedule',
   'budget',
+  'settings',
 ] as const
 
 const FALLBACK: Route = 'dashboard'

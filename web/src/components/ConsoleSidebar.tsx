@@ -92,6 +92,18 @@ const NAV: NavItem[] = [
       </svg>
     ),
   },
+  {
+    route: 'settings',
+    label: 'Settings',
+    hint: 'Secrets',
+    icon: (
+      <svg {...iconProps}>
+        <rect x="4" y="10" width="16" height="10" rx="2" />
+        <path d="M8 10V7a4 4 0 0 1 8 0v3" />
+        <circle cx="12" cy="15" r="1.4" />
+      </svg>
+    ),
+  },
 ]
 
 interface ConsoleSidebarProps {
@@ -179,4 +191,5 @@ export const ROUTE_TITLES: Record<Route, string> = {
   drafts: 'Drafts pending review',
   schedule: 'Scheduled execution',
   budget: 'Daily budget',
+  settings: 'Settings',
 }

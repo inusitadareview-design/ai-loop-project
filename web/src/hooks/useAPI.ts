@@ -133,6 +133,18 @@ export function useAPI() {
     return fetchJSON(`/api/v1/templates/${encodeURIComponent(name)}/content`)
   }, [])
 
+    const getSecretNames = useCallback(async (): Promise<{ names: string[] }> => {
+    return fetchJSON('/api/v1/secrets')
+  }, [])
+
+  const putSecrets = useCallback(async (secrets: Record<string, string>): Promise<{ status: string; names: string[]; restart_required: boolean }> => {
+    return fetchJSON('/api/v1/secrets', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ secrets })
+    })
+  }, [])
+
   return {
     listPipelines,
     runPipeline,
@@ -149,5 +161,7 @@ export function useAPI() {
     getScheduleStatus,
     updatePipelineSchedule,
     getTemplateContent,
+    getSecretNames,
+    putSecrets,
   }   
 }
