@@ -43,7 +43,7 @@ func (h *handlers) listDrafts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var drafts []Draft
+	drafts := []Draft{}
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".draft.json") {
 			continue

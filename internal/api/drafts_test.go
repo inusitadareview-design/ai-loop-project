@@ -176,3 +176,84 @@ func TestApproveDraft_MissingEnvVar_Returns502(t *testing.T) {
 		t.Errorf("body = %q, want mention of env var name", rec.Body.String())
 	}
 }
+
+// P0 first-run: GET /api/v1/drafts must always emit a JSON array.
+// drafts.go:46 declared a nil slice, so an existing-but-empty outputs dir made
+// writeJSON (handlers.go:301-307, json.Encoder) emit null; DraftList.tsx:46
+// dereferences drafts.length before the .map at :61, and web/src has no boundary.
+
+func TestListDrafts_EmptyOutputsDir_ReturnsEmptyArray(t *testing.T) {
+	e := newTestEnv(t)
+
+	outputsDir := filepath.Join(filepath.Dir(e.cfg.Logging.File), "..", "outputs")
+	if err := os.MkdirAll(outputsDir, 0o750); err != nil {
+		t.Fatalf("mkdir outputs: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/drafts", nil)
+	withLoopbackOrigin(req)
+	rec := httptest.NewRecorder()
+	e.server.Router().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	if got := strings.TrimSpace(rec.Body.String()); got != "[]" {
+		t.Fatalf("body = %q, want []", got)
+	}
+}
+
+func TestListDrafts_MissingOutputsDir_ReturnsEmptyArray(t *testing.T) {
+	e := newTestEnv(t)
+
+	outputsDir := filepath.Join(filepath.Dir(e.cfg.Logging.File), "..", "outputs")
+	if err := os.RemoveAll(outputsDir); err != nil {
+		t.Fatalf("remove outputs: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/drafts", nil)
+	withLoopbackOrigin(req)
+	rec := httptest.NewRecorder()
+	e.server.Router().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	if got := strings.TrimSpace(rec.Body.String()); got != "[]" {
+		t.Fatalf("body = %q, want []", got)
+	}
+}
+
+func TestListDrafts_WithOneDraft_ReturnsIt(t *testing.T) {
+	e := newTestEnv(t)
+
+	outputsDir := filepath.Join(filepath.Dir(e.cfg.Logging.File), "..", "outputs")
+	writeDraftFile(t, outputsDir, Draft{
+		ID:       "news_blog.123",
+		Pipeline: "news_blog",
+		StageID:  "publish",
+		Inputs:   map[string]string{"content": "x"},
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/drafts", nil)
+	withLoopbackOrigin(req)
+	rec := httptest.NewRecorder()
+	e.server.Router().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	var got []Draft
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode body: %v; body=%s", err, rec.Body.String())
+	}
+	if len(got) != 1 {
+		t.Fatalf("len(drafts) = %d, want 1; body=%s", len(got), rec.Body.String())
+	}
+	if got[0].Pipeline != "news_blog" {
+		t.Errorf("pipeline = %q, want news_blog", got[0].Pipeline)
+	}
+	if got[0].Filename != "news_blog.123.draft.json" {
+		t.Errorf("filename = %q, want news_blog.123.draft.json", got[0].Filename)
+	}
+}
