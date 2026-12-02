@@ -89,8 +89,13 @@ func NewStore(basePath string) (*Store, error) {
 	if basePath == "" {
 		return nil, errors.New("memory: basePath must not be empty")
 	}
-	if err := os.MkdirAll(basePath, 0o750); err != nil {
+	if err := os.MkdirAll(basePath, 0o700); err != nil {
 		return nil, fmt.Errorf("memory: create base path %q: %w", basePath, err)
+	}
+	// The creation mode does not apply to an existing path; force it (G2.5/G2.8).
+	// #nosec G302 -- a directory needs the traverse bit; 0600 makes it unusable. Not a secret file.
+	if err := os.Chmod(basePath, 0o700); err != nil {
+		return nil, fmt.Errorf("memory: chmod base path: %w", err)
 	}
 	return &Store{basePath: basePath}, nil
 }
@@ -128,12 +133,16 @@ func (s *Store) Append(ctx context.Context, pipelineID string, ev Event) error {
 
 	path := s.eventsPath(pipelineID)
 
-	// Open for append, create if missing, mode 0640 (owner rw, group r).
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o640)
+	// Open for append, create if missing, mode 0600 (owner rw only).
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return fmt.Errorf("memory: open %q: %w", path, err)
 	}
 	defer f.Close()
+	// The creation mode does not apply to an existing path; force it (G2.5/G2.8).
+	if err := f.Chmod(0o600); err != nil {
+		return fmt.Errorf("memory: chmod %q: %w", path, err)
+	}
 
 	line, err := json.Marshal(ev)
 	if err != nil {
@@ -382,11 +391,15 @@ func (s *Store) Backup(ctx context.Context, pipelineID string) error {
 	defer in.Close()
 
 	// Create/truncate destination.
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o640)
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return fmt.Errorf("memory: open backup %q: %w", dst, err)
 	}
 	defer out.Close()
+	// The creation mode does not apply to an existing path; force it (G2.5/G2.8).
+	if err := out.Chmod(0o600); err != nil {
+		return fmt.Errorf("memory: chmod backup %q: %w", dst, err)
+	}
 
 	if _, err := io.Copy(out, in); err != nil {
 		return fmt.Errorf("memory: copy to backup %q: %w", dst, err)
@@ -512,11 +525,15 @@ func (s *Store) Compress(ctx context.Context, pipelineID string, maxEvents int) 
 
 	// 5. Write the PLAIN snapshot text (result.Snapshot), NOT the FFI JSON
 	// envelope. Context assembly (I5) reads this file as prompt-ready text.
-	// Atomic write: temp file + rename, mode 0640.
+	// Atomic write: temp file + rename, mode 0600.
 	snapshotPath := s.SnapshotPath(pipelineID)
 	tmpPath := snapshotPath + ".tmp"
-	if err := os.WriteFile(tmpPath, []byte(result.Snapshot), 0o640); err != nil {
+	if err := os.WriteFile(tmpPath, []byte(result.Snapshot), 0o600); err != nil {
 		return nil, fmt.Errorf("memory: write snapshot tmp: %w", err)
+	}
+	// The creation mode does not apply to an existing path; force it (G2.5/G2.8).
+	if err := os.Chmod(tmpPath, 0o600); err != nil {
+		return nil, fmt.Errorf("memory: chmod snapshot tmp: %w", err)
 	}
 	if err := os.Rename(tmpPath, snapshotPath); err != nil {
 		if rmErr := os.Remove(tmpPath); rmErr != nil && !os.IsNotExist(rmErr) {

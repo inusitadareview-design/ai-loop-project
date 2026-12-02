@@ -126,6 +126,13 @@ func (h *handlers) getPipeline(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// G2.2: validate pipeline name format (prevent path traversal)
+	if !pipelineNameRegex.MatchString(name) {
+		writeError(w, http.StatusBadRequest,
+			fmt.Errorf("api: invalid pipeline name %q", name))
+		return
+	}
+
 	path := filepath.Join(h.cfg.Paths.PipelinesDir, name+".yaml")
 	p, err := engine.LoadPipeline(r.Context(), path)
 	if err != nil {
@@ -156,6 +163,13 @@ func (h *handlers) runPipeline(w http.ResponseWriter, r *http.Request) {
 	if name == "" {
 		writeError(w, http.StatusBadRequest,
 			errors.New("api: pipeline name is required"))
+		return
+	}
+
+	// G2.2: validate pipeline name format (prevent path traversal)
+	if !pipelineNameRegex.MatchString(name) {
+		writeError(w, http.StatusBadRequest,
+			fmt.Errorf("api: invalid pipeline name %q", name))
 		return
 	}
 
@@ -202,6 +216,13 @@ func (h *handlers) resetPipelineFailures(w http.ResponseWriter, r *http.Request)
 	if name == "" {
 		writeError(w, http.StatusBadRequest,
 			errors.New("api: pipeline name is required"))
+		return
+	}
+
+	// G2.2: validate pipeline name format (prevent path traversal)
+	if !pipelineNameRegex.MatchString(name) {
+		writeError(w, http.StatusBadRequest,
+			fmt.Errorf("api: invalid pipeline name %q", name))
 		return
 	}
 

@@ -86,11 +86,21 @@ func New(engine *engine.Engine, cfg *config.Config, logger *observability.Logger
 	// Use the configured memory_dir for failure counters.
 	memoryDir := cfg.Paths.MemoryDir
 
-	if err := os.MkdirAll(locksDir, 0o750); err != nil {
+	if err := os.MkdirAll(locksDir, 0o700); err != nil {
 		return nil, fmt.Errorf("scheduler: create locks dir %q: %w", locksDir, err)
 	}
-	if err := os.MkdirAll(memoryDir, 0o750); err != nil {
+	// The creation mode does not apply to an existing path; force it (G2.5/G2.8).
+	// #nosec G302 -- a directory needs the traverse bit; 0600 makes it unusable. Not a secret file.
+	if err := os.Chmod(locksDir, 0o700); err != nil {
+		return nil, fmt.Errorf("scheduler: chmod locks dir: %w", err)
+	}
+	if err := os.MkdirAll(memoryDir, 0o700); err != nil {
 		return nil, fmt.Errorf("scheduler: create memory dir %q: %w", memoryDir, err)
+	}
+	// The creation mode does not apply to an existing path; force it (G2.5/G2.8).
+	// #nosec G302 -- a directory needs the traverse bit; 0600 makes it unusable. Not a secret file.
+	if err := os.Chmod(memoryDir, 0o700); err != nil {
+		return nil, fmt.Errorf("scheduler: chmod memory dir: %w", err)
 	}
 
 	staleDur := time.Duration(cfg.Scheduler.LockStaleSeconds) * time.Second
@@ -376,8 +386,12 @@ func (s *Scheduler) acquireLock(pipelineName string) (func(), error) {
 
 	// Write our PID + timestamp atomically.
 	content := fmt.Sprintf("pid=%d\ntime=%d\n", os.Getpid(), time.Now().Unix())
-	if err := os.WriteFile(lockPath, []byte(content), 0o640); err != nil {
+	if err := os.WriteFile(lockPath, []byte(content), 0o600); err != nil {
 		return nil, fmt.Errorf("scheduler: create lock: %w", err)
+	}
+	// The creation mode does not apply to an existing path; force it (G2.5/G2.8).
+	if err := os.Chmod(lockPath, 0o600); err != nil {
+		return nil, fmt.Errorf("scheduler: chmod lock: %w", err)
 	}
 
 	release := func() {
@@ -446,8 +460,12 @@ func (s *Scheduler) recordFailure(pipelineName string) error {
 
 	path := s.failurePath(pipelineName)
 	content := strconv.Itoa(count)
-	if err := os.WriteFile(path, []byte(content), 0o640); err != nil {
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		return fmt.Errorf("scheduler: write failure counter: %w", err)
+	}
+	// The creation mode does not apply to an existing path; force it (G2.5/G2.8).
+	if err := os.Chmod(path, 0o600); err != nil {
+		return fmt.Errorf("scheduler: chmod failure counter: %w", err)
 	}
 
 	if count >= s.failLimit {
@@ -660,8 +678,12 @@ func (s *Scheduler) UpdateSchedule(pipelineName string, enabled bool) error {
 		return fmt.Errorf("scheduler: marshal pipeline to YAML: %w", err)
 	}
 
-	if err := os.WriteFile(path, yamlBytes, 0o644); err != nil {
+	if err := os.WriteFile(path, yamlBytes, 0o600); err != nil {
 		return fmt.Errorf("scheduler: write pipeline file: %w", err)
+	}
+	// The creation mode does not apply to an existing path; force it (G2.5/G2.8).
+	if err := os.Chmod(path, 0o600); err != nil {
+		return fmt.Errorf("scheduler: chmod pipeline file: %w", err)
 	}
 
 	log.Info().

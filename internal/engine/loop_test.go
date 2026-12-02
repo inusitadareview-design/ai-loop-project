@@ -2455,3 +2455,52 @@ func TestRealHTTPPost_WebhookSecretFromSecretsFile(t *testing.T) {
 		t.Fatalf("signature = %q, want sha256=… (HMAC secret must come from the secrets file)", sig)
 	}
 }
+
+func TestSaveDraft_TightensExistingPaths(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "outputs")
+	if err := os.MkdirAll(out, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.Chmod(out, 0o755); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	e := NewEngine()
+	e.SetOutputsDir(out)
+	p := &Pipeline{Name: "news_blog", Stages: []Stage{{ID: "plan", Action: "generate", OutputKey: "plan"}}}
+	st := Stage{ID: "plan", Action: "generate", OutputKey: "plan"}
+	if _, err := e.saveDraft(p, st, map[string]string{"plan": "body"}, []string{"c"}, "r"); err != nil {
+		t.Fatalf("saveDraft: %v", err)
+	}
+	t.Run("outputs_dir", func(t *testing.T) {
+		info, err := os.Stat(out)
+		if err != nil {
+			t.Fatalf("stat: %v", err)
+		}
+		if m := info.Mode().Perm(); m != 0o700 {
+			t.Fatalf("outputs dir mode = %o, want 700", m)
+		}
+	})
+	t.Run("draft_file", func(t *testing.T) {
+		entries, err := os.ReadDir(out)
+		if err != nil {
+			t.Fatalf("readdir: %v", err)
+		}
+		var found bool
+		for _, en := range entries {
+			if !strings.HasSuffix(en.Name(), ".draft.json") {
+				continue
+			}
+			found = true
+			info, err := en.Info()
+			if err != nil {
+				t.Fatalf("info: %v", err)
+			}
+			if m := info.Mode().Perm(); m != 0o600 {
+				t.Fatalf("draft mode = %o, want 600", m)
+			}
+		}
+		if !found {
+			t.Fatalf("no .draft.json written in %s", out)
+		}
+	})
+}

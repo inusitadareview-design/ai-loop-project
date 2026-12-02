@@ -475,3 +475,123 @@ server:
 		t.Errorf("expected 0 channels, got %d", len(cfg.Alerts.Channels))
 	}
 }
+
+func TestCreateDataDirs_TightensExistingDirs(t *testing.T) {
+	base := t.TempDir()
+	dirs := map[string]string{"memory": filepath.Join(base, "memory"),
+		"outputs": filepath.Join(base, "outputs"), "logs": filepath.Join(base, "logs"),
+		"cache": filepath.Join(base, "cache")}
+	for _, d := range dirs {
+		if err := os.MkdirAll(d, 0o750); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		if err := os.Chmod(d, 0o750); err != nil {
+			t.Fatalf("chmod: %v", err)
+		}
+	}
+	p := Paths{MemoryDir: dirs["memory"], OutputsDir: dirs["outputs"],
+		LogsDir: dirs["logs"], CacheDir: dirs["cache"]}
+	if err := createDataDirs(p); err != nil {
+		t.Fatalf("createDataDirs: %v", err)
+	}
+	for name, d := range dirs {
+		t.Run(name, func(t *testing.T) {
+			info, err := os.Stat(d)
+			if err != nil {
+				t.Fatalf("stat: %v", err)
+			}
+			if m := info.Mode().Perm(); m != 0o700 {
+				t.Fatalf("%s mode = %o, want 700", name, m)
+			}
+		})
+	}
+}
+
+func TestSaveSecrets_TightensExistingDir(t *testing.T) {
+	sub := filepath.Join(t.TempDir(), "data")
+	if err := os.MkdirAll(sub, 0o750); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.Chmod(sub, 0o750); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	if _, err := SaveSecrets(context.Background(), filepath.Join(sub, "secrets.yaml"),
+		map[string]string{"AILOOP_TEST_KEY": "sk-***"}); err != nil {
+		t.Fatalf("SaveSecrets: %v", err)
+	}
+	info, err := os.Stat(sub)
+	if err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+	if m := info.Mode().Perm(); m != 0o700 {
+		t.Fatalf("secrets dir mode = %o, want 700", m)
+	}
+}
+
+func TestSaveSecrets_SkipsSharedStickyDir(t *testing.T) {
+	sub := filepath.Join(t.TempDir(), "shared")
+	if err := os.MkdirAll(sub, 0o777); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.Chmod(sub, 0o777|os.ModeSticky); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	if _, err := SaveSecrets(context.Background(), filepath.Join(sub, "secrets.yaml"),
+		map[string]string{"AILOOP_TEST_KEY": "sk-***"}); err != nil {
+		t.Fatalf("SaveSecrets: %v", err)
+	}
+	info, err := os.Stat(sub)
+	if err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+	if info.Mode()&os.ModeSticky == 0 {
+		t.Fatalf("sticky bit lost: the shared dir was chmodded")
+	}
+	if m := info.Mode().Perm(); m != 0o777 {
+		t.Fatalf("shared dir mode = %o, want 777 preserved", m)
+	}
+}
+
+func TestCreateDataDirs_TightensDataRoot(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "data")
+	if err := os.MkdirAll(root, 0o750); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.Chmod(root, 0o750); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	p := Paths{MemoryDir: filepath.Join(root, "memory"), OutputsDir: filepath.Join(root, "outputs"),
+		LogsDir: filepath.Join(root, "logs"), CacheDir: filepath.Join(root, "cache"),
+		SecretsFile: filepath.Join(root, "secrets.yaml")}
+	if err := createDataDirs(p); err != nil {
+		t.Fatalf("createDataDirs: %v", err)
+	}
+	info, err := os.Stat(root)
+	if err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+	if m := info.Mode().Perm(); m != 0o700 {
+		t.Fatalf("data root mode = %o, want 700", m)
+	}
+}
+
+func TestCreateDataDirs_EmptySecretsFileNeverTouchesCWD(t *testing.T) {
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	if err := os.Chmod(cwd, 0o750); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	base := t.TempDir()
+	p := Paths{MemoryDir: filepath.Join(base, "memory"), OutputsDir: filepath.Join(base, "outputs"),
+		LogsDir: filepath.Join(base, "logs"), CacheDir: filepath.Join(base, "cache")}
+	if err := createDataDirs(p); err != nil {
+		t.Fatalf("createDataDirs: %v", err)
+	}
+	info, err := os.Stat(cwd)
+	if err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+	if m := info.Mode().Perm(); m != 0o750 {
+		t.Fatalf("CWD mode = %o, want 750 - an empty SecretsFile must never resolve to the CWD", m)
+	}
+}

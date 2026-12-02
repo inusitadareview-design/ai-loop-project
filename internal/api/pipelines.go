@@ -163,9 +163,15 @@ func (h *handlers) createPipeline(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Write to disk.
-	if err := os.WriteFile(path, yamlBytes, 0o644); err != nil {
+	if err := os.WriteFile(path, yamlBytes, 0o600); err != nil {
 		writeError(w, http.StatusInternalServerError,
 			fmt.Errorf("api: write pipeline file: %w", err))
+		return
+	}
+	// The creation mode does not apply to an existing path; force it (G2.5/G2.8).
+	if err := os.Chmod(path, 0o600); err != nil {
+		writeError(w, http.StatusInternalServerError,
+			fmt.Errorf("api: chmod pipeline file: %w", err))
 		return
 	}
 
@@ -269,9 +275,15 @@ func (h *handlers) updatePipeline(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := os.WriteFile(path, yamlBytes, 0o644); err != nil {
+	if err := os.WriteFile(path, yamlBytes, 0o600); err != nil {
 		writeError(w, http.StatusInternalServerError,
 			fmt.Errorf("api: write pipeline file: %w", err))
+		return
+	}
+	// The creation mode does not apply to an existing path; force it (G2.5/G2.8).
+	if err := os.Chmod(path, 0o600); err != nil {
+		writeError(w, http.StatusInternalServerError,
+			fmt.Errorf("api: chmod pipeline file: %w", err))
 		return
 	}
 

@@ -797,3 +797,80 @@ func TestCompress_WritesPlainSnapshotNotJSONEnvelope(t *testing.T) {
 		t.Errorf("CompressedBytes = %d, want > 0", stats.CompressedBytes)
 	}
 }
+
+func permPrivate(t *testing.T, p string) os.FileMode {
+	t.Helper()
+	info, err := os.Stat(p)
+	if err != nil {
+		t.Fatalf("stat %s: %v", p, err)
+	}
+	return info.Mode().Perm()
+}
+
+func TestStore_TightensExistingPaths(t *testing.T) {
+	ctx := context.Background()
+	base := t.TempDir()
+	if err := os.MkdirAll(base, 0o750); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.Chmod(base, 0o750); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	s, err := NewStore(base)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	ev := filepath.Join(base, "p.events.jsonl")
+
+	t.Run("base_dir", func(t *testing.T) {
+		if m := permPrivate(t, base); m != 0o700 {
+			t.Fatalf("base mode = %o, want 700", m)
+		}
+	})
+	t.Run("events_file", func(t *testing.T) {
+		if err := os.WriteFile(ev, nil, 0o640); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+		if err := os.Chmod(ev, 0o640); err != nil {
+			t.Fatalf("chmod: %v", err)
+		}
+		for i := 0; i < 2; i++ {
+			if err := s.Append(ctx, "p", Event{ID: fmt.Sprintf("e%d", i)}); err != nil {
+				t.Fatalf("Append: %v", err)
+			}
+		}
+		if m := permPrivate(t, ev); m != 0o600 {
+			t.Fatalf("events mode = %o, want 600", m)
+		}
+	})
+	t.Run("backup_file", func(t *testing.T) {
+		bak := ev + ".bak"
+		if err := os.WriteFile(bak, []byte("old"), 0o640); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+		if err := os.Chmod(bak, 0o640); err != nil {
+			t.Fatalf("chmod: %v", err)
+		}
+		if err := s.Backup(ctx, "p"); err != nil {
+			t.Fatalf("Backup: %v", err)
+		}
+		if m := permPrivate(t, bak); m != 0o600 {
+			t.Fatalf("backup mode = %o, want 600", m)
+		}
+	})
+	t.Run("snapshot_file", func(t *testing.T) {
+		snap := filepath.Join(base, "p.snapshot.txt")
+		if err := os.WriteFile(snap+".tmp", []byte("old"), 0o640); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+		if err := os.Chmod(snap+".tmp", 0o640); err != nil {
+			t.Fatalf("chmod: %v", err)
+		}
+		if _, err := s.Compress(ctx, "p", 10); err != nil {
+			t.Fatalf("Compress: %v", err)
+		}
+		if m := permPrivate(t, snap); m != 0o600 {
+			t.Fatalf("snapshot mode = %o, want 600", m)
+		}
+	})
+}

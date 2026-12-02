@@ -469,8 +469,24 @@ func boolVal(p *bool, def bool) bool {
 func createDataDirs(p Paths) error {
 	dirs := []string{p.MemoryDir, p.OutputsDir, p.LogsDir, p.CacheDir}
 	for _, dir := range dirs {
-		if err := os.MkdirAll(dir, 0o750); err != nil {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return fmt.Errorf("create directory %q: %w", dir, err)
+		}
+		// The creation mode does not apply to an existing path; force it (G2.5/G2.8).
+		// #nosec G302 -- a directory needs the traverse bit; 0600 makes it unusable. Not a secret file.
+		if err := os.Chmod(dir, 0o700); err != nil {
+			return fmt.Errorf("chmod directory %q: %w", dir, err)
+		}
+	}
+	// The data root itself, when configured and present. Never a shared sticky dir,
+	// and never "." — an empty SecretsFile resolves Dir to the CWD (G2.2).
+	if p.SecretsFile != "" {
+		root := filepath.Dir(p.SecretsFile)
+		if info, err := os.Stat(root); err == nil && info.Mode()&os.ModeSticky == 0 {
+			// #nosec G302 -- a directory needs the traverse bit; 0600 makes it unusable. Not a secret file.
+			if err := os.Chmod(root, 0o700); err != nil {
+				return fmt.Errorf("chmod data root %q: %w", root, err)
+			}
 		}
 	}
 	return nil
@@ -611,8 +627,17 @@ func SaveSecrets(ctx context.Context, path string, updates map[string]string) ([
 		buf.Write(line)
 	}
 
-	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, fmt.Errorf("config: create secrets dir: %w", err)
+	}
+	// The creation mode does not apply to an existing path; force it (G2.5/G2.8).
+	if info, err := os.Stat(filepath.Dir(path)); err != nil {
+		return nil, fmt.Errorf("config: stat secrets dir: %w", err)
+	} else if info.Mode()&os.ModeSticky == 0 {
+		// #nosec G302 -- a directory needs the traverse bit; 0600 makes it unusable. Not a secret file.
+		if err := os.Chmod(filepath.Dir(path), 0o700); err != nil {
+			return nil, fmt.Errorf("config: chmod secrets dir: %w", err)
+		}
 	}
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, buf.Bytes(), 0o600); err != nil {

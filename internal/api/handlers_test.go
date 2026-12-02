@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -444,4 +445,100 @@ func TestGetBudget_ReturnsSpentFromMemory(t *testing.T) {
 	if body.RemainingUSD != 6.0 {
 		t.Errorf("remaining_usd = %v, want 6.0", body.RemainingUSD)
 	}
+}
+
+// --- Name validation (G2.2) -------------------------------------------
+
+// A dot-bearing name is routable by chi but fails pipelineNameRegex. A literal
+// "../" is cleaned by the router before the handler, so it cannot exercise this
+// gate (G5.5). Without the gate the name reaches LoadPipeline/Stat and yields 404.
+
+func TestGetPipeline_RejectsInvalidName(t *testing.T) {
+	e := newTestEnv(t)
+
+	req := httptest.NewRequest("GET", "/api/v1/pipelines/bad.name", nil)
+	rec := httptest.NewRecorder()
+	e.server.Router().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "invalid pipeline name") {
+		t.Fatalf("body = %q, want it to name the invalid name", rec.Body.String())
+	}
+}
+
+func TestRunPipeline_RejectsInvalidName(t *testing.T) {
+	e := newTestEnv(t)
+
+	req := httptest.NewRequest("POST", "/api/v1/pipelines/bad.name/run", nil)
+	withLoopbackOrigin(req)
+	rec := httptest.NewRecorder()
+	e.server.Router().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "invalid pipeline name") {
+		t.Fatalf("body = %q, want it to name the invalid name", rec.Body.String())
+	}
+}
+
+func TestResetPipelineFailures_RejectsInvalidName(t *testing.T) {
+	e := newTestEnv(t)
+
+	req := httptest.NewRequest("DELETE", "/api/v1/pipelines/bad.name/failures", nil)
+	withLoopbackOrigin(req)
+	rec := httptest.NewRecorder()
+	e.server.Router().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "invalid pipeline name") {
+		t.Fatalf("body = %q, want it to name the invalid name", rec.Body.String())
+	}
+}
+
+func TestPipelineWrites_AreOwnerOnly(t *testing.T) {
+	e := newTestEnv(t)
+	p := filepath.Join(e.cfg.Paths.PipelinesDir, "news_blog.yaml")
+	payload := `{"name":"news_blog","stages":[{"id":"plan","action":"generate","output_key":"plan"}]}`
+	send := func(method, path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		withLoopbackOrigin(req)
+		rec := httptest.NewRecorder()
+		e.server.Router().ServeHTTP(rec, req)
+		return rec
+	}
+	t.Run("create_new_file", func(t *testing.T) {
+		rec := send("POST", "/api/v1/pipelines")
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("create status = %d body=%s", rec.Code, rec.Body.String())
+		}
+		info, err := os.Stat(p)
+		if err != nil {
+			t.Fatalf("stat: %v", err)
+		}
+		if m := info.Mode().Perm(); m != 0o600 {
+			t.Fatalf("created mode = %o, want 600", m)
+		}
+	})
+	t.Run("update_existing_file", func(t *testing.T) {
+		if err := os.Chmod(p, 0o644); err != nil {
+			t.Fatalf("loosen: %v", err)
+		}
+		rec := send("PUT", "/api/v1/pipelines/news_blog")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("update status = %d body=%s", rec.Code, rec.Body.String())
+		}
+		info, err := os.Stat(p)
+		if err != nil {
+			t.Fatalf("stat: %v", err)
+		}
+		if m := info.Mode().Perm(); m != 0o600 {
+			t.Fatalf("existing-file mode = %o, want 600", m)
+		}
+	})
 }

@@ -1881,8 +1881,13 @@ func (e *Engine) saveDraft(
 		outputsDir = filepath.Join("data", "outputs")
 	}
 
-	if err := os.MkdirAll(outputsDir, 0o755); err != nil {
+	if err := os.MkdirAll(outputsDir, 0o700); err != nil {
 		return "", fmt.Errorf("create outputs dir %q: %w", outputsDir, err)
+	}
+	// The creation mode does not apply to an existing path; force it (G2.5/G2.8).
+	// #nosec G302 -- a directory needs the traverse bit; 0600 makes it unusable. Not a secret file.
+	if err := os.Chmod(outputsDir, 0o700); err != nil {
+		return "", fmt.Errorf("chmod outputs dir: %w", err)
 	}
 
 	filename := fmt.Sprintf("%s.%d.draft.json", p.Name, now.UnixNano())
@@ -1895,8 +1900,12 @@ func (e *Engine) saveDraft(
 
 	// Atomic write: temp file then rename to avoid partial reads.
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return "", fmt.Errorf("write temp draft: %w", err)
+	}
+	// The creation mode does not apply to an existing path; force it (G2.5/G2.8).
+	if err := os.Chmod(tmp, 0o600); err != nil {
+		return "", fmt.Errorf("chmod temp draft: %w", err)
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		_ = os.Remove(tmp)
