@@ -6,17 +6,17 @@
 //!
 //! Guardrails enforced by this crate:
 //! - I1   — Token Pre-Validation: the assembled prompt is measured with
-//!          the same ~4 chars/token heuristic used by `token-budget` and
-//!          `payload-optimizer`. If it does not fit the provided
-//!          `token_limit`, the function returns `BuilderError::ExceedsBudget`
-//!          instead of silently truncating — truncation is the caller's
-//!          responsibility (typically `payload-optimizer` after this
-//!          crate returns).
+//!   the same ~4 chars/token heuristic used by `token-budget` and
+//!   `payload-optimizer`. If it does not fit the provided
+//!   `token_limit`, the function returns `BuilderError::ExceedsBudget`
+//!   instead of silently truncating — truncation is the caller's
+//!   responsibility (typically `payload-optimizer` after this
+//!   crate returns).
 //! - G2.1 — No prompt leak: the builder returns a single opaque `String`
-//!          and never writes to any log, file or stdout. Leaks at the
-//!          transport layer are prevented by the observability tracer.
+//!   and never writes to any log, file or stdout. Leaks at the
+//!   transport layer are prevented by the observability tracer.
 //! - G5.2 — No `unwrap()` / `expect()` in production code; every fallible
-//!          public function returns `Result<T, E>`.
+//!   public function returns `Result<T, E>`.
 //!
 //! Dependency-free (Rust standard library only) so it builds offline.
 
@@ -85,7 +85,7 @@ pub struct BuiltPrompt {
 pub fn estimate_tokens(text: &str) -> usize {
     // Same formula as token-budget and payload-optimizer:
     // ceiling of chars/4.
-    (text.chars().count() + 3) / 4
+    text.chars().count().div_ceil(4)
 }
 
 /// Assembles a deterministic prompt from the three input parts:

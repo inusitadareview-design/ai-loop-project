@@ -5,15 +5,15 @@
 //!
 //! Guardrails enforced by this crate:
 //! - I1   — Token Pre-Validation: a cache hit means no HTTP call, no
-//!          token spend. The Go engine checks the cache BEFORE calling
-//!          token-budget, so cached responses bypass budget validation
-//!          entirely (they cost nothing).
+//!   token spend. The Go engine checks the cache BEFORE calling
+//!   token-budget, so cached responses bypass budget validation
+//!   entirely (they cost nothing).
 //! - D3   — Cache decision tree: this crate provides the primitives
-//!          (`cache_key`, `is_expired`, `should_serve`) that the Go
-//!          engine uses to implement "hit → serve", "expired → revalidate",
-//!          "miss → call provider".
+//!   (`cache_key`, `is_expired`, `should_serve`) that the Go
+//!   engine uses to implement "hit → serve", "expired → revalidate",
+//!   "miss → call provider".
 //! - G5.2 — No `unwrap()` / `expect()` in production code; every
-//!          fallible public function returns `Result<T, E>`.
+//!   fallible public function returns `Result<T, E>`.
 //!
 //! Dependency-free (Rust standard library only) so it builds offline.
 

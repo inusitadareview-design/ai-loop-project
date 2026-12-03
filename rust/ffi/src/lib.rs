@@ -66,6 +66,10 @@ pub fn hello_message() -> Result<&'static str, std::str::Utf8Error> {
 /// - Go caller DEVE liberar o ponteiro retornado via `ffi_free_string()`
 /// - Go caller DEVE copiar o conteúdo imediatamente (não armazenar o ponteiro)
 #[no_mangle]
+// C-ABI entry point (G5.3): the pointer contract is stated in the `# Safety`
+// section above and NULL is rejected before any deref. The only caller is Go
+// via CGO, which cannot observe Rust `unsafe`; the marker would add no guard.
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub extern "C" fn ffi_memory_compress(json_events: *const c_char) -> *mut c_char {
     // Defensive: check for NULL input
     if json_events.is_null() {
@@ -119,6 +123,10 @@ pub extern "C" fn ffi_memory_compress(json_events: *const c_char) -> *mut c_char
 /// - Chame esta função EXATAMENTE UMA VEZ para cada ponteiro
 /// - NÃO chame esta função em ponteiros de `ffi_hello()` (memória estática)
 #[no_mangle]
+// C-ABI entry point (G5.3): the pointer contract is stated in the `# Safety`
+// section above and NULL is rejected before any deref. The only caller is Go
+// via CGO, which cannot observe Rust `unsafe`; the marker would add no guard.
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub extern "C" fn ffi_free_string(ptr: *mut c_char) {
     if !ptr.is_null() {
         unsafe {
@@ -296,6 +304,10 @@ mod tests {
 /// - Returns NULL only on FFI failure (NULL input, invalid UTF-8, serialization error)
 /// - Caller MUST free returned pointer via `ffi_free_string()`
 #[no_mangle]
+// C-ABI entry point (G5.3): the pointer contract is stated in the `# Safety`
+// section above and NULL is rejected before any deref. The only caller is Go
+// via CGO, which cannot observe Rust `unsafe`; the marker would add no guard.
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub extern "C" fn ffi_token_budget_validate(json_input: *const c_char) -> *mut c_char {
     // Defensive NULL check (G5.3)
     if json_input.is_null() {
@@ -394,6 +406,10 @@ struct TokenBudgetResponse {
 /// - `request` must be a valid NUL-terminated C string or NULL
 /// - Never panics across FFI boundary (G5.2)
 #[no_mangle]
+// C-ABI entry point (G5.3): the pointer contract is stated in the `# Safety`
+// section above and NULL is rejected before any deref. The only caller is Go
+// via CGO, which cannot observe Rust `unsafe`; the marker would add no guard.
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub extern "C" fn ffi_cache_hash(request: *const c_char) -> u64 {
     if request.is_null() {
         return 0;
@@ -403,10 +419,9 @@ pub extern "C" fn ffi_cache_hash(request: *const c_char) -> u64 {
         Ok(s) => s,
         Err(_) => return 0, // invalid UTF-8
     };
-    match cache_engine::cache_key(input) {
-        Ok(hash) => hash,
-        Err(_) => 0, // empty input
-    }
+    // 0 on error (empty input): u64::default() == 0. unwrap_or_default cannot
+    // panic, so G5.2 holds. Caller treats 0 as "cache miss", never as a key.
+    cache_engine::cache_key(input).unwrap_or_default()
 }
 
 /// Pure TTL validation for cache entries stored externally. The Go engine

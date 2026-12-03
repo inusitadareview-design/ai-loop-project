@@ -3,14 +3,14 @@
 //!
 //! Guardrails enforced:
 //! - I1   — Token Pre-Validation: every returned payload is sized to the
-//!          requested target, measured with the same ~4 chars/token
-//!          heuristic used by `token-budget` so both crates stay
-//!          consistent across the FFI boundary.
+//!   requested target, measured with the same ~4 chars/token
+//!   heuristic used by `token-budget` so both crates stay
+//!   consistent across the FFI boundary.
 //! - I3   — Intelligent Retry: when a provider returns HTTP 400
-//!          (payload too large), the engine calls this crate to produce a
-//!          smaller payload and retries (max 2 cycles).
+//!   (payload too large), the engine calls this crate to produce a
+//!   smaller payload and retries (max 2 cycles).
 //! - G5.2 — No `unwrap()` / `expect()` in production code; every fallible
-//!          public function returns `Result<T, E>`.
+//!   public function returns `Result<T, E>`.
 //!
 //! Dependency-free (Rust standard library only) so it builds offline.
 
@@ -53,7 +53,7 @@ pub struct OptimizationResult {
 /// string yields 0. Result is rounded UP (ceiling). Cannot fail.
 pub fn estimate_tokens(text: &str) -> usize {
     // Same formula as token-budget: ceiling of chars/4.
-    (text.chars().count() + 3) / 4
+    text.chars().count().div_ceil(4)
 }
 
 /// Optimizes `payload` to fit within `target_tokens` applying strategies in
@@ -131,14 +131,12 @@ fn truncate_to_tokens(s: &str, target: usize) -> String {
     if target == 0 {
         return String::new();
     }
-    let mut chars_taken: usize = 0;
     let mut end_byte: usize = 0;
-    for ch in s.chars() {
-        let next_tokens = (chars_taken + 1 + 3) / 4;
+    for (chars_taken, ch) in s.chars().enumerate() {
+        let next_tokens = (chars_taken + 1).div_ceil(4);
         if next_tokens > target {
             break;
         }
-        chars_taken += 1;
         end_byte += ch.len_utf8();
     }
     s[..end_byte].to_string()

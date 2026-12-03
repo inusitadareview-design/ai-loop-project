@@ -3,13 +3,13 @@
 //!
 //! Guardrails enforced by this crate:
 //! - I1   — Token Pre-Validation: no call proceeds unless it fits the
-//!          remaining budget AND the per-request token limit (`fits`).
+//!   remaining budget AND the per-request token limit (`fits`).
 //! - G1.1 — Never exceed `budget.daily_limit_usd`: the projected cost of
-//!          a call is compared against the remaining daily budget before
-//!          the call is approved.
+//!   a call is compared against the remaining daily budget before
+//!   the call is approved.
 //! - G5.2 — No `unwrap()` / `expect()` in production code: every fallible
-//!          public function returns `Result<T, E>`; invalid inputs surface
-//!          as `BudgetError` variants instead of panics.
+//!   public function returns `Result<T, E>`; invalid inputs surface
+//!   as `BudgetError` variants instead of panics.
 //!
 //! This crate is intentionally dependency-free (Rust standard library
 //! only) so that it builds offline.
@@ -77,7 +77,7 @@ impl std::error::Error for BudgetError {}
 pub fn estimate_tokens(text: &str) -> usize {
     // Ceiling division by 4 over the scalar count: (n + 3) / 4.
     // Empty input gives 0 because 3 / 4 == 0 in integer division.
-    (text.chars().count() + 3) / 4
+    text.chars().count().div_ceil(4)
 }
 
 /// Validates whether a single call described by `prompt` is allowed.
@@ -85,10 +85,10 @@ pub fn estimate_tokens(text: &str) -> usize {
 /// Semantics:
 /// - `remaining_budget_usd` = max(0.0, daily_limit_usd - spent_usd)
 /// - `projected_cost_usd`   = (estimated_tokens / 1000.0)
-///                            * cost_per_1k_input_tokens
+///   * cost_per_1k_input_tokens
 /// - `fits_budget`          = projected_cost_usd <= remaining_budget_usd
 /// - `fits_token_limit`     = max_tokens_per_request == 0
-///                            || estimated_tokens <= max_tokens_per_request
+///   || estimated_tokens <= max_tokens_per_request
 ///
 /// Returns `Err` only for invalid inputs:
 /// - `daily_limit_usd < 0`               => `BudgetError::NegativeDailyLimit`
@@ -144,6 +144,9 @@ pub fn max_affordable_tokens(
         return usize::MAX;
     }
     // A non-positive or NaN remaining budget affords nothing.
+    // NaN comparison: !(x > 0.0) is fail-CLOSED (true for NaN), while x <= 0.0 is
+    // fail-OPEN (false for NaN). G1.1 requires fail-closed to prevent budget overrun.
+    #[allow(clippy::neg_cmp_op_on_partial_ord)]
     if !(remaining_usd > 0.0) {
         return 0;
     }
