@@ -68,7 +68,9 @@ pub fn hello_message() -> Result<&'static str, std::str::Utf8Error> {
 #[no_mangle]
 // C-ABI entry point (G5.3): the pointer contract is stated in the `# Safety`
 // section above and NULL is rejected before any deref. The only caller is Go
-// via CGO, which cannot observe Rust `unsafe`; the marker would add no guard.
+// via CGO, which cannot observe Rust `unsafe`; for that caller the marker adds
+// no guard. It WOULD bind safe Rust callers (the test call sites), which is why
+// marking these `unsafe extern "C"` remains a tracked follow-up.
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub extern "C" fn ffi_memory_compress(json_events: *const c_char) -> *mut c_char {
     // Defensive: check for NULL input
@@ -125,7 +127,9 @@ pub extern "C" fn ffi_memory_compress(json_events: *const c_char) -> *mut c_char
 #[no_mangle]
 // C-ABI entry point (G5.3): the pointer contract is stated in the `# Safety`
 // section above and NULL is rejected before any deref. The only caller is Go
-// via CGO, which cannot observe Rust `unsafe`; the marker would add no guard.
+// via CGO, which cannot observe Rust `unsafe`; for that caller the marker adds
+// no guard. It WOULD bind safe Rust callers (the test call sites), which is why
+// marking these `unsafe extern "C"` remains a tracked follow-up.
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub extern "C" fn ffi_free_string(ptr: *mut c_char) {
     if !ptr.is_null() {
@@ -306,7 +310,9 @@ mod tests {
 #[no_mangle]
 // C-ABI entry point (G5.3): the pointer contract is stated in the `# Safety`
 // section above and NULL is rejected before any deref. The only caller is Go
-// via CGO, which cannot observe Rust `unsafe`; the marker would add no guard.
+// via CGO, which cannot observe Rust `unsafe`; for that caller the marker adds
+// no guard. It WOULD bind safe Rust callers (the test call sites), which is why
+// marking these `unsafe extern "C"` remains a tracked follow-up.
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub extern "C" fn ffi_token_budget_validate(json_input: *const c_char) -> *mut c_char {
     // Defensive NULL check (G5.3)
@@ -408,7 +414,9 @@ struct TokenBudgetResponse {
 #[no_mangle]
 // C-ABI entry point (G5.3): the pointer contract is stated in the `# Safety`
 // section above and NULL is rejected before any deref. The only caller is Go
-// via CGO, which cannot observe Rust `unsafe`; the marker would add no guard.
+// via CGO, which cannot observe Rust `unsafe`; for that caller the marker adds
+// no guard. It WOULD bind safe Rust callers (the test call sites), which is why
+// marking these `unsafe extern "C"` remains a tracked follow-up.
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub extern "C" fn ffi_cache_hash(request: *const c_char) -> u64 {
     if request.is_null() {

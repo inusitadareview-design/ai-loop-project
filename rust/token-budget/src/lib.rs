@@ -75,8 +75,8 @@ impl std::error::Error for BudgetError {}
 /// empty string yields 0. The result is rounded UP (ceiling). This
 /// function cannot fail.
 pub fn estimate_tokens(text: &str) -> usize {
-    // Ceiling division by 4 over the scalar count: (n + 3) / 4.
-    // Empty input gives 0 because 3 / 4 == 0 in integer division.
+    // Ceiling division by 4 over the scalar count: div_ceil(4).
+    // Empty input gives 0 because 0.div_ceil(4) == 0.
     text.chars().count().div_ceil(4)
 }
 
