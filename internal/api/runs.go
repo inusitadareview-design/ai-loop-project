@@ -188,6 +188,13 @@ func (h *handlers) listPipelineRuns(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// G2.2: validate pipeline name format.
+	if !pipelineNameRegex.MatchString(name) {
+		writeError(w, http.StatusBadRequest,
+			fmt.Errorf("api: invalid pipeline name %q", name))
+		return
+	}
+
 	limit, err := parseRunLimit(r.URL.Query().Get("limit"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, fmt.Errorf("api: %w", err))
@@ -219,6 +226,13 @@ func (h *handlers) getPipelineRun(w http.ResponseWriter, r *http.Request) {
 	runID := chi.URLParam(r, "runID")
 	if name == "" || runID == "" {
 		writeError(w, http.StatusBadRequest, errors.New("api: pipeline name and run id are required"))
+		return
+	}
+
+	// G2.2: validate pipeline name format.
+	if !pipelineNameRegex.MatchString(name) {
+		writeError(w, http.StatusBadRequest,
+			fmt.Errorf("api: invalid pipeline name %q", name))
 		return
 	}
 

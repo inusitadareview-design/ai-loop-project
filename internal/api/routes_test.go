@@ -390,3 +390,110 @@ func TestRouter_SecretsGetReturnsNamesOnly(t *testing.T) {
 		t.Fatalf("GET must list the name, got %s", rec.Body.String())
 	}
 }
+
+// TestRouter_RunsRejectsInvalidPipelineName drives the real chi router: both runs
+// routes take a pipeline NAME from the URL and hand it to memory.LastN, so the
+// format gate must run before any read (G2.2). bad.name is routable by chi but
+// fails pipelineNameRegex; a literal ../ is 404'd by the router itself and so
+// cannot exercise this gate (G5.5, lesson from v1.126.8). The expected error is a
+// LITERAL, matching the URL-param shape at pipelines.go:205 — not fmt.Sprintf
+// with the production format string, which would be tautological (G5.6).
+func TestRouter_RunsRejectsInvalidPipelineName(t *testing.T) {
+	srv := newTestServer(t)
+	long := strings.Repeat("a", 65)
+
+	cases := []struct {
+		label string
+		path  string
+		want  string
+	}{
+		{"dot_list", "/api/v1/pipelines/bad.name/runs", "api: invalid pipeline name \"bad.name\""},
+		{"dot_detail", "/api/v1/pipelines/bad.name/runs/r1", "api: invalid pipeline name \"bad.name\""},
+		{"upper_list", "/api/v1/pipelines/UPPER/runs", "api: invalid pipeline name \"UPPER\""},
+		{"upper_detail", "/api/v1/pipelines/UPPER/runs/r1", "api: invalid pipeline name \"UPPER\""},
+		{"toolong_list", "/api/v1/pipelines/" + long + "/runs", "api: invalid pipeline name \"" + long + "\""},
+		{"toolong_detail", "/api/v1/pipelines/" + long + "/runs/r1", "api: invalid pipeline name \"" + long + "\""},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.label, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			srv.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
+
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("want 400, got %d: %s", rec.Code, rec.Body.String())
+			}
+			var body map[string]string
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatalf("decode: %v (body %q)", err, rec.Body.String())
+			}
+			if body["error"] != tc.want {
+				t.Fatalf("error body:\n want %q\n  got %q", tc.want, body["error"])
+			}
+		})
+	}
+}
+
+// TestRouter_RunsAcceptsValidPipelineName is the anti-hostile control: a gate that
+// rejected EVERY name would satisfy the negative twin above. It reads a real run
+// id from the list route and fetches that run through the detail route, so both
+// gates are proven to admit a valid name at the real boundary. Green on both
+// sides of the fix BY DESIGN — a regression guard, not a kill.
+func TestRouter_RunsAcceptsValidPipelineName(t *testing.T) {
+	srv := newTestServer(t)
+	ctx := context.Background()
+
+	for _, e := range []memory.Event{
+		{ID: "s1", PipelineID: "news_blog", Timestamp: 100, Type: "pipeline_started"},
+		{ID: "s2", PipelineID: "news_blog", StageID: "fetch_news", Timestamp: 110, Type: "stage_completed"},
+		{ID: "s3", PipelineID: "news_blog", Timestamp: 130, Type: "pipeline_completed"},
+	} {
+		if err := srv.memory.Append(ctx, "news_blog", e); err != nil {
+			t.Fatalf("append: %v", err)
+		}
+	}
+
+	rec := httptest.NewRecorder()
+	srv.Router().ServeHTTP(rec,
+		httptest.NewRequest(http.MethodGet, "/api/v1/pipelines/news_blog/runs?limit=50", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list: want 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var list struct {
+		Runs []struct {
+			ID string `json:"id"`
+		} `json:"runs"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+		t.Fatalf("decode list: %v", err)
+	}
+	if len(list.Runs) != 1 {
+		t.Fatalf("want 1 run, got %d", len(list.Runs))
+	}
+	runID := list.Runs[0].ID
+	if runID == "" {
+		t.Fatal("list returned an empty run id")
+	}
+
+	rec2 := httptest.NewRecorder()
+	srv.Router().ServeHTTP(rec2,
+		httptest.NewRequest(http.MethodGet, "/api/v1/pipelines/news_blog/runs/"+runID+"?limit=50", nil))
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("detail: want 200, got %d: %s", rec2.Code, rec2.Body.String())
+	}
+	var detail struct {
+		ID     string `json:"id"`
+		Events []struct {
+			ID string `json:"id"`
+		} `json:"events"`
+	}
+	if err := json.Unmarshal(rec2.Body.Bytes(), &detail); err != nil {
+		t.Fatalf("decode detail: %v", err)
+	}
+	if detail.ID != runID {
+		t.Fatalf("detail id: want %q, got %q", runID, detail.ID)
+	}
+	if len(detail.Events) == 0 {
+		t.Fatal("detail returned no events")
+	}
+}
