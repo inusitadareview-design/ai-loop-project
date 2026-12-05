@@ -145,6 +145,19 @@ export function useAPI() {
     })
   }, [])
 
+
+  const getSettings = useCallback(async (): Promise<{ settings: Record<string, any> }> => {
+    return fetchJSON('/api/v1/settings')
+  }, [])
+
+  const putSettings = useCallback(async (settings: Record<string, any>): Promise<{ changed: string[]; restart_required: boolean; path: string }> => {
+    return fetchJSON('/api/v1/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ settings })
+    })
+  }, [])
+
   return {
     listPipelines,
     runPipeline,
@@ -163,5 +176,7 @@ export function useAPI() {
     getTemplateContent,
     getSecretNames,
     putSecrets,
+    getSettings,
+    putSettings,
   }   
 }

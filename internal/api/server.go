@@ -148,6 +148,7 @@ func NewServer(
 		// Secrets — write-only; responses carry names, never values (G2.1/G2.5)
 		r.Get("/secrets", h.getSecrets)
 		r.Put("/secrets", h.putSecrets)
+		r.Get("/settings", h.getSettings)
 		r.Put("/settings", h.putSettings)
 
 		// WebSocket

@@ -1,0 +1,53 @@
+.settings-panel {
+  padding: var(--spacing-md);
+  max-width: 600px;
+}
+
+.settings-panel h2 {
+  margin-bottom: var(--spacing-sm);
+}
+
+.settings-hint {
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+  margin-bottom: var(--spacing-md);
+}
+
+.settings-error {
+  color: var(--color-error);
+  margin-bottom: var(--spacing-sm);
+}
+
+.settings-restart {
+  color: var(--color-warning);
+  margin-bottom: var(--spacing-md);
+}
+
+.settings-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-md);
+}
+
+.settings-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-xs);
+}
+
+.settings-field label {
+  font-weight: 500;
+  font-size: var(--font-size-sm);
+}
+
+.settings-field input[type="number"],
+.settings-field select {
+  padding: var(--spacing-xs);
+  border: 1px solid var(--color-border);
+  border-radius: var(--border-radius-sm);
+}
+
+.settings-field input[type="checkbox"] {
+  width: 20px;
+  height: 20px;
+}

@@ -18,6 +18,7 @@ import { ConsoleSidebar, ROUTE_TITLES } from './components/ConsoleSidebar'
 import { useHashRoute } from './hooks/useHashRoute'
 import RunInspector from './components/RunInspector'
 import SecretsPanel from './components/SecretsPanel'
+import SettingsPanel from './components/SettingsPanel'
 
 type LoadStatus = 'loading' | 'ok' | 'error'
 
@@ -283,6 +284,7 @@ function App() {
 
           {route === 'budget' && <BudgetCard />}
 
+          {route === 'settings' && <SettingsPanel />}
           {route === 'settings' && <SecretsPanel />}
         </div>
       </div>

@@ -545,3 +545,19 @@ func (h *handlers) putSettings(w http.ResponseWriter, r *http.Request) {
 		"path":             dst,
 	})
 }
+
+// getSettings returns the 8 allowlisted settings fields from the live config.
+// The UI reads these to populate the form; PUT /settings writes changes.
+func (h *handlers) getSettings(w http.ResponseWriter, r *http.Request) {
+	settings := map[string]any{
+		"budget.daily_limit_usd":           h.cfg.Budget.DailyLimitUSD,
+		"budget.max_requests_per_minute":   h.cfg.Budget.MaxRequestsPerMinute,
+		"budget.cost_per_1k_input_tokens":  h.cfg.Budget.CostPer1kInputTokens,
+		"budget.cost_per_1k_output_tokens": h.cfg.Budget.CostPer1kOutputTokens,
+		"budget.backoff_base_seconds":      h.cfg.Budget.BackoffBaseSeconds,
+		"scheduler.enabled":                h.cfg.Scheduler.Enabled,
+		"pipeline.require_review":          h.cfg.Pipeline.RequireReview,
+		"logging.level":                    h.cfg.Logging.Level,
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"settings": settings})
+}

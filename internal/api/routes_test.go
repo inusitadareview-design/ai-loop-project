@@ -676,3 +676,58 @@ func TestRouter_SettingsPutIOFailureIs500(t *testing.T) {
 		t.Fatal("the 500 path must emit the Error log (G5.1: never fail silently)")
 	}
 }
+
+// v1.134.0: GET /settings returns the 8 allowlisted fields from the live config.
+// The UI needs to read current values to populate the form; PUT /settings (v1.133.0)
+// only writes. This test drives the real router and asserts the response shape.
+func TestRouter_SettingsGetReturnsAllowlistedFields(t *testing.T) {
+	srv := newTestServer(t)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/settings", nil)
+	withLoopbackOrigin(req)
+	rec := httptest.NewRecorder()
+	srv.Router().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/settings = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Settings map[string]any `json:"settings"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(body.Settings) != 8 {
+		t.Fatalf("settings = %d fields, want 8: %v", len(body.Settings), body.Settings)
+	}
+	for _, key := range []string{
+		"budget.daily_limit_usd",
+		"budget.max_requests_per_minute",
+		"budget.cost_per_1k_input_tokens",
+		"budget.cost_per_1k_output_tokens",
+		"budget.backoff_base_seconds",
+		"scheduler.enabled",
+		"pipeline.require_review",
+		"logging.level",
+	} {
+		if _, ok := body.Settings[key]; !ok {
+			t.Errorf("missing field %q", key)
+		}
+	}
+
+	// Types are part of the contract: the form coerces on them. A bool delivered
+	// as a string, or a number as a string, breaks the UI silently (G5.1).
+	if _, ok := body.Settings["budget.daily_limit_usd"].(float64); !ok {
+		t.Errorf("budget.daily_limit_usd type = %T, want a JSON number", body.Settings["budget.daily_limit_usd"])
+	}
+	if _, ok := body.Settings["budget.max_requests_per_minute"].(float64); !ok {
+		t.Errorf("budget.max_requests_per_minute type = %T, want a JSON number", body.Settings["budget.max_requests_per_minute"])
+	}
+	if _, ok := body.Settings["scheduler.enabled"].(bool); !ok {
+		t.Errorf("scheduler.enabled type = %T, want bool", body.Settings["scheduler.enabled"])
+	}
+	if _, ok := body.Settings["pipeline.require_review"].(bool); !ok {
+		t.Errorf("pipeline.require_review type = %T, want bool", body.Settings["pipeline.require_review"])
+	}
+	if _, ok := body.Settings["logging.level"].(string); !ok {
+		t.Errorf("logging.level type = %T, want string", body.Settings["logging.level"])
+	}
+}
