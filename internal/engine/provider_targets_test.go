@@ -103,13 +103,42 @@ func TestBuildProviderTargets_LengthMismatchFails(t *testing.T) {
 }
 
 func TestProviderAPIStyle(t *testing.T) {
-	if path, chat := providerAPIStyle("openrouter"); path != "/chat/completions" || !chat {
-		t.Errorf("openrouter → %q chat=%v", path, chat)
+	if path, chat, err := providerAPIStyle("openrouter"); err != nil || path != "/chat/completions" || !chat {
+		t.Errorf("openrouter → %q chat=%v err=%v", path, chat, err)
 	}
-	if path, chat := providerAPIStyle("OpenRouter"); path != "/chat/completions" || !chat {
-		t.Errorf("provider name must be case-insensitive, got %q", path)
+	if path, chat, err := providerAPIStyle("OpenRouter"); err != nil || path != "/chat/completions" || !chat {
+		t.Errorf("provider name must be case-insensitive, got %q (err=%v)", path, err)
 	}
-	if path, chat := providerAPIStyle("omniroute"); path != "/completions" || chat {
-		t.Errorf("omniroute → %q chat=%v", path, chat)
+	if path, chat, err := providerAPIStyle("omniroute"); err != nil || path != "/completions" || chat {
+		t.Errorf("omniroute → %q chat=%v err=%v", path, chat, err)
+	}
+}
+
+// v1.132.0 (G1.2, I2): unknown provider names must fail CLOSED at target-build
+// time. The legacy default silently gave chat-only providers (groq, together,
+// mistral, ...) a /completions URL they do not serve. Known names keep their
+// exact styles — the known subtests are the negative twin (G5.6).
+func TestBuildProviderTargets_UnknownProviderFailsClosed(t *testing.T) {
+	for _, name := range []string{"groq", "together", "mistral", "GROQ", "openrouterr"} {
+		t.Run("unknown_"+name, func(t *testing.T) {
+			_, err := buildProviderTargets([]string{name}, []string{"http://localhost:1"}, &Pipeline{Name: "p"}, "x", 0)
+			if err == nil {
+				t.Fatalf("provider %q: want explicit error, got fail-open legacy target", name)
+			}
+			if !strings.Contains(err.Error(), name) {
+				t.Errorf("error must name logical provider %q (I2), got: %v", name, err)
+			}
+		})
+	}
+	for _, name := range []string{"omniroute", "openrouter", "OpenRouter"} {
+		t.Run("known_"+name, func(t *testing.T) {
+			tg, err := buildProviderTargets([]string{name}, []string{"http://localhost:1"}, &Pipeline{Name: "p"}, "x", 0)
+			if err != nil {
+				t.Fatalf("known provider %q must still resolve: %v", name, err)
+			}
+			if len(tg.URLs) != 1 || tg.Providers[tg.URLs[0]] != name {
+				t.Fatalf("known provider %q: bad targets %+v", name, tg)
+			}
+		})
 	}
 }

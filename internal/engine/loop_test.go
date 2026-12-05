@@ -294,7 +294,7 @@ stages:
 // =========================================================================
 
 // newTestEngineWithRealRouter creates an Engine wired to a real router.Client
-// and a Resolver that returns the test server URL for the "test-provider" name.
+// and a Resolver that returns the test server URL for the "omniroute" name.
 // Used for integration tests of realGenerate.
 func newTestEngineWithRealRouter(t *testing.T, serverURL string) (*Engine, *router.Client) {
 	t.Helper()
@@ -302,7 +302,7 @@ func newTestEngineWithRealRouter(t *testing.T, serverURL string) (*Engine, *rout
 	// Build a minimal config with one provider in the fallback chain.
 	cfg := &config.Config{
 		Providers: config.Providers{
-			Default: "test-provider",
+			Default: "omniroute",
 		},
 		Routing: config.Routing{},
 	}
@@ -311,11 +311,11 @@ func newTestEngineWithRealRouter(t *testing.T, serverURL string) (*Engine, *rout
 	// but the test doesn't assert on logs — only on HTTP behavior).
 	client := router.NewClient(nil)
 
-	// Resolver that returns serverURL when asked for "test-provider".
+	// Resolver that returns serverURL when asked for "omniroute".
 	resolver := router.NewResolver(cfg, nil)
 	resolver.SetGetenv(func(key string) string {
-		// AILOOP_TEST_PROVIDER_URL → serverURL (env var convention: uppercase + _).
-		if key == "AILOOP_TEST_PROVIDER_URL" {
+		// OMNI_ROUTE_URL (I4 canonical, discovery.go:47) or AILOOP_OMNIROUTE_URL (generic path :161) -> serverURL.
+		if key == "OMNI_ROUTE_URL" || key == "AILOOP_OMNIROUTE_URL" {
 			return serverURL
 		}
 		return ""
@@ -656,7 +656,7 @@ func TestRealGenerate_TokenBudgetExceeded(t *testing.T) {
 			DailyLimitUSD:        0.0, // zero-cost mode (G1.1)
 			CostPer1kInputTokens: 0.0, // free-tier
 		},
-		Providers: config.Providers{Default: "test-provider"},
+		Providers: config.Providers{Default: "omniroute"},
 		Routing:   config.Routing{},
 	})
 
@@ -714,7 +714,7 @@ func TestRealGenerate_RecordsCostInMemory(t *testing.T) {
 			DailyLimitUSD:        0.04, // spent (0.05) > daily_limit (0.04), remaining = 0, any projected_cost fails
 			CostPer1kInputTokens: 0.002,
 		},
-		Providers: config.Providers{Default: "test-provider"},
+		Providers: config.Providers{Default: "omniroute"},
 		Routing:   config.Routing{},
 	})
 
@@ -805,7 +805,7 @@ func TestRealGenerate_ZeroCost_RecordsCostEvent(t *testing.T) {
 			DailyLimitUSD:        0.0, // zero-cost mode (G1.1): every cost is 0 by design
 			CostPer1kInputTokens: 0.0,
 		},
-		Providers: config.Providers{Default: "test-provider"},
+		Providers: config.Providers{Default: "omniroute"},
 		Routing:   config.Routing{},
 	})
 
@@ -840,8 +840,8 @@ func TestRealGenerate_ZeroCost_RecordsCostEvent(t *testing.T) {
 		t.Errorf("estimated_tokens = %v, want > 0", ev.Data["estimated_tokens"])
 	}
 	// v1.115.0 regression guard: logical name of the answering provider, never a URL.
-	if ev.Data["provider"] != "test-provider" {
-		t.Errorf("provider = %v, want test-provider", ev.Data["provider"])
+	if ev.Data["provider"] != "omniroute" {
+		t.Errorf("provider = %v, want omniroute", ev.Data["provider"])
 	}
 
 	// Zero-cost events must not move the budget (G1.1).
@@ -874,7 +874,7 @@ func TestRealSelfReview_ZeroCost_RecordsCostEvent(t *testing.T) {
 	eng.SetStore(store)
 	eng.SetConfig(&config.Config{
 		Budget:    config.Budget{DailyLimitUSD: 0.0, CostPer1kInputTokens: 0.0},
-		Providers: config.Providers{Default: "test-provider"},
+		Providers: config.Providers{Default: "omniroute"},
 		Routing:   config.Routing{},
 	})
 
@@ -919,8 +919,8 @@ func TestRealSelfReview_ZeroCost_RecordsCostEvent(t *testing.T) {
 	if costUSD, ok := ev.Data["cost_usd"].(float64); !ok || costUSD != 0 {
 		t.Errorf("cost_usd = %v, want 0", ev.Data["cost_usd"])
 	}
-	if ev.Data["provider"] != "test-provider" {
-		t.Errorf("provider = %v, want test-provider", ev.Data["provider"])
+	if ev.Data["provider"] != "omniroute" {
+		t.Errorf("provider = %v, want omniroute", ev.Data["provider"])
 	}
 }
 
@@ -950,7 +950,7 @@ func TestRealGenerate_ZeroCost_RefinementRecordsCostEvent(t *testing.T) {
 	engine.SetStore(store)
 	engine.SetConfig(&config.Config{
 		Budget:    config.Budget{DailyLimitUSD: 0.0, CostPer1kInputTokens: 0.0},
-		Providers: config.Providers{Default: "test-provider"},
+		Providers: config.Providers{Default: "omniroute"},
 		Routing:   config.Routing{},
 	})
 
@@ -1051,7 +1051,7 @@ func TestRealGenerate_ReadsSpentUSDFromMemory(t *testing.T) {
 			DailyLimitUSD:        0.050001, // remaining (0.000001) < projected (0.000006) → FAILS
 			CostPer1kInputTokens: 0.002,
 		},
-		Providers: config.Providers{Default: "test-provider"},
+		Providers: config.Providers{Default: "omniroute"},
 		Routing:   config.Routing{},
 	})
 
@@ -1437,7 +1437,7 @@ func TestRealGenerate_CacheHit_ReturnsCachedValue(t *testing.T) {
 			DailyLimitUSD:        10.0,
 			CostPer1kInputTokens: 0.002,
 		},
-		Providers: config.Providers{Default: "test-provider"},
+		Providers: config.Providers{Default: "omniroute"},
 		Routing:   config.Routing{},
 	})
 
@@ -1515,7 +1515,7 @@ func TestRealGenerate_CacheMiss_CallsProviderAndStores(t *testing.T) {
 			DailyLimitUSD:        10.0,
 			CostPer1kInputTokens: 0.002,
 		},
-		Providers: config.Providers{Default: "test-provider"},
+		Providers: config.Providers{Default: "omniroute"},
 		Routing:   config.Routing{},
 	})
 
@@ -1595,7 +1595,7 @@ func TestRealGenerate_CacheWriteFailure_IsNonFatal(t *testing.T) {
 			DailyLimitUSD:        10.0,
 			CostPer1kInputTokens: 0.002,
 		},
-		Providers: config.Providers{Default: "test-provider"},
+		Providers: config.Providers{Default: "omniroute"},
 		Routing:   config.Routing{},
 	})
 
@@ -1657,7 +1657,7 @@ func TestRealGenerate_CacheDisabled_DoesNotUseCache(t *testing.T) {
 			DailyLimitUSD:        10.0,
 			CostPer1kInputTokens: 0.002,
 		},
-		Providers: config.Providers{Default: "test-provider"},
+		Providers: config.Providers{Default: "omniroute"},
 		Routing:   config.Routing{},
 	})
 
@@ -1713,7 +1713,7 @@ func TestRealSelfReview_Pass_PropagatesInput(t *testing.T) {
 	engine, _ := newTestEngineWithRealRouter(t, srv.URL)
 	engine.SetConfig(&config.Config{
 		Budget:    config.Budget{DailyLimitUSD: 10.0, CostPer1kInputTokens: 0.002},
-		Providers: config.Providers{Default: "test-provider"},
+		Providers: config.Providers{Default: "omniroute"},
 		Routing:   config.Routing{},
 	})
 
@@ -1760,7 +1760,7 @@ func TestRealSelfReview_Fail_StageErrorsWithReasoning(t *testing.T) {
 	engine, _ := newTestEngineWithRealRouter(t, srv.URL)
 	engine.SetConfig(&config.Config{
 		Budget:    config.Budget{DailyLimitUSD: 10.0, CostPer1kInputTokens: 0.002},
-		Providers: config.Providers{Default: "test-provider"},
+		Providers: config.Providers{Default: "omniroute"},
 		Routing:   config.Routing{},
 	})
 
@@ -1809,7 +1809,7 @@ func TestRealSelfReview_MalformedResponse_TreatedAsFail(t *testing.T) {
 	engine, _ := newTestEngineWithRealRouter(t, srv.URL)
 	engine.SetConfig(&config.Config{
 		Budget:    config.Budget{DailyLimitUSD: 10.0, CostPer1kInputTokens: 0.002},
-		Providers: config.Providers{Default: "test-provider"},
+		Providers: config.Providers{Default: "omniroute"},
 		Routing:   config.Routing{},
 	})
 
@@ -1851,7 +1851,7 @@ func TestRealSelfReview_InvalidDecision_TreatedAsFail(t *testing.T) {
 	engine, _ := newTestEngineWithRealRouter(t, srv.URL)
 	engine.SetConfig(&config.Config{
 		Budget:    config.Budget{DailyLimitUSD: 10.0, CostPer1kInputTokens: 0.002},
-		Providers: config.Providers{Default: "test-provider"},
+		Providers: config.Providers{Default: "omniroute"},
 		Routing:   config.Routing{},
 	})
 
@@ -1894,7 +1894,7 @@ func TestRealSelfReview_WithMarkdownCodeFences_ParsesSuccessfully(t *testing.T) 
 	engine, _ := newTestEngineWithRealRouter(t, srv.URL)
 	engine.SetConfig(&config.Config{
 		Budget:    config.Budget{DailyLimitUSD: 10.0, CostPer1kInputTokens: 0.002},
-		Providers: config.Providers{Default: "test-provider"},
+		Providers: config.Providers{Default: "omniroute"},
 		Routing:   config.Routing{},
 	})
 
@@ -2032,7 +2032,7 @@ func TestExtractProviderText_NeverPanicsOnEmptyEnvelope(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			_, _, _, err := extractProviderText([]byte(c.body), "test-provider")
+			_, _, _, err := extractProviderText([]byte(c.body), "omniroute")
 			if err == nil {
 				t.Fatal("expected error, got nil")
 			}
@@ -2129,7 +2129,7 @@ func TestRealSelfReview_LongInput_PassReturnsFullOriginal(t *testing.T) {
 	eng, _ := newTestEngineWithRealRouter(t, srv.URL)
 	eng.SetConfig(&config.Config{
 		Budget:    config.Budget{DailyLimitUSD: 10.0, CostPer1kInputTokens: 0.002},
-		Providers: config.Providers{Default: "test-provider"},
+		Providers: config.Providers{Default: "omniroute"},
 		Routing:   config.Routing{},
 	})
 
@@ -2198,7 +2198,7 @@ func TestRealSelfReview_LongInput_CachedPassReturnsFullOriginal(t *testing.T) {
 	eng.SetConfig(&config.Config{
 		Budget:    config.Budget{DailyLimitUSD: 10.0, CostPer1kInputTokens: 0.002},
 		Paths:     config.Paths{CacheDir: cacheDir},
-		Providers: config.Providers{Default: "test-provider"},
+		Providers: config.Providers{Default: "omniroute"},
 		Routing:   config.Routing{},
 	})
 
@@ -2304,7 +2304,7 @@ func TestRealGenerate_CacheStoresRefinedOutput(t *testing.T) {
 			DailyLimitUSD:        10.0,
 			CostPer1kInputTokens: 0.002,
 		},
-		Providers: config.Providers{Default: "test-provider"},
+		Providers: config.Providers{Default: "omniroute"},
 		Routing:   config.Routing{},
 	})
 
@@ -2384,9 +2384,9 @@ func writeEngineSecretsConfig(t *testing.T, secretsYAML string) *config.Config {
 	}
 	settings := fmt.Sprintf(`
 providers:
-  default: test-provider
+  default: omniroute
 routing:
-  fallback_chain: [test-provider]
+  fallback_chain: [omniroute]
 paths:
   memory_dir: %q
   outputs_dir: %q
@@ -2418,7 +2418,7 @@ func TestRealGenerate_APIKeyFromSecretsFile(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	cfg := writeEngineSecretsConfig(t, "AILOOP_TEST_PROVIDER_API_KEY: sk-***\n")
+	cfg := writeEngineSecretsConfig(t, "AILOOP_OMNIROUTE_API_KEY: sk-***\n")
 	eng, _ := newTestEngineWithRealRouter(t, srv.URL)
 	eng.SetConfig(cfg)
 

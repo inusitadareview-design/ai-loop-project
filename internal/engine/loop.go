@@ -1626,7 +1626,10 @@ func buildProviderTargetsWithLookup(names, baseUrls []string, p *Pipeline, promp
 	}
 
 	for i, name := range names {
-		path, isChat := providerAPIStyle(name)
+		path, isChat, err := providerAPIStyle(name)
+		if err != nil {
+			return nil, fmt.Errorf("provider targets: %w", err)
+		}
 		base := baseUrls[i]
 		if !strings.HasSuffix(base, "/v1") {
 			base = strings.TrimSuffix(base, "/") + "/v1"
@@ -2107,12 +2110,15 @@ func truncate(s string, n int) string {
 // OpenRouter only exposes /chat/completions and /responses — there is NO
 // legacy /completions endpoint, so it requires the messages-based shape.
 // Sprint 17e-p2b: per-provider API style is required for real fallback (G1.2).
-func providerAPIStyle(name string) (path string, chatShape bool) {
+// v1.132.0: unknown names fail CLOSED (G1.2) — never guess an endpoint for them.
+func providerAPIStyle(name string) (path string, chatShape bool, err error) {
 	switch strings.ToLower(name) {
 	case "openrouter":
-		return "/chat/completions", true
+		return "/chat/completions", true, nil
+	case "omniroute":
+		return "/completions", false, nil
 	default:
-		return "/completions", false
+		return "", false, fmt.Errorf("provider %q: unknown API style (known: omniroute, openrouter); refusing to guess an endpoint", name)
 	}
 }
 
