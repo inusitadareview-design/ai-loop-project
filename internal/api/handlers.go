@@ -491,3 +491,57 @@ func (h *handlers) getSecrets(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"names": names})
 }
+
+// --- PUT /settings (v1.133.0) ---
+
+type putSettingsRequest struct {
+	Settings map[string]any `json:"settings"`
+}
+
+func (h *handlers) putSettings(w http.ResponseWriter, r *http.Request) {
+	var req putSettingsRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("api: invalid JSON: %w", err))
+		return
+	}
+	if req.Settings == nil {
+		writeError(w, http.StatusBadRequest, errors.New("api: settings field is required"))
+		return
+	}
+
+	// Typed errors decide the status: ErrSettingsValidation -> 400,
+	// ErrSettingsOutsideDataRoot -> 409, anything else is I/O -> 500.
+	// This avoids the putSecrets defect where EVERY error becomes 400.
+	dataRoot := filepath.Dir(h.cfg.Paths.MemoryDir)
+	dst := filepath.Join(dataRoot, "settings.yaml")
+	src := h.cfg.Paths.SettingsPath
+	if src != dst && src != config.DefaultSettingsPath {
+		writeError(w, http.StatusConflict, fmt.Errorf("api: settings are read from %q (AILOOP_SETTINGS); edit that file directly or unset the override to use %q", src, dst))
+		return
+	}
+	changed, err := config.SaveSettings(r.Context(), src, dst, dataRoot, req.Settings)
+	if err != nil {
+		switch {
+		case errors.Is(err, config.ErrSettingsValidation):
+			writeError(w, http.StatusBadRequest, fmt.Errorf("api: %w", err))
+		case errors.Is(err, config.ErrSettingsOutsideDataRoot):
+			writeError(w, http.StatusConflict, fmt.Errorf("api: %w", err))
+		default:
+			log.Error().Err(err).Msg("api: save settings I/O failure")
+			writeError(w, http.StatusInternalServerError, fmt.Errorf("api: save settings: %w", err))
+		}
+		return
+	}
+
+	log.Info().
+		Int("changed", len(changed)).
+		Str("path", dst).
+		Msg("api: settings written; restart required to apply")
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":           "ok",
+		"changed":          changed,
+		"restart_required": true,
+		"path":             dst,
+	})
+}

@@ -135,6 +135,7 @@ type Paths struct {
 	CacheDir     string
 	PipelinesDir string
 	SecretsFile  string
+	SettingsPath string // path to settings.yaml, set at boot for PUT /settings
 }
 
 type Scheduler struct {
@@ -313,6 +314,7 @@ func Load(ctx context.Context, path string) (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
+	cfg.Paths.SettingsPath = path
 
 	if err := createDataDirs(cfg.Paths); err != nil {
 		return nil, fmt.Errorf("config: %w", err)

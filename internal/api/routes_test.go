@@ -147,6 +147,8 @@ func TestRouter_RejectsCrossOriginStateChange(t *testing.T) {
 		{"failures delete cross-origin", http.MethodDelete, "/api/v1/pipelines/news_blog/failures", "http://localhost.evil.example"},
 		{"draft approve null origin", http.MethodPost, "/api/v1/drafts/x/approve", "null"},
 		{"pipeline put lookalike host", http.MethodPut, "/api/v1/pipelines/news_blog", "http://127.0.0.1.evil.example"},
+		{"settings put cross-origin", http.MethodPut, "/api/v1/settings", "http://evil.example"},
+		{"settings put missing origin", http.MethodPut, "/api/v1/settings", ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -495,5 +497,182 @@ func TestRouter_RunsAcceptsValidPipelineName(t *testing.T) {
 	}
 	if len(detail.Events) == 0 {
 		t.Fatal("detail returned no events")
+	}
+}
+
+// --- settings API: JSON numbers must reach the schema (v1.133.0) ---
+// encoding/json decodes every number in map[string]any as float64, so an
+// integer field sent over HTTP arrives as float64. The draft asserts value.(int)
+// and rejects it — this drives the REAL router to prove the boundary, not the
+// function (a tested handler does not prove a registered route).
+func TestRouter_SettingsPutAcceptsJSONNumbers(t *testing.T) {
+	srv := newTestServer(t)
+	root := filepath.Dir(srv.cfg.Paths.MemoryDir)
+	target := filepath.Join(root, "settings.yaml")
+	seed := "budget:\n  daily_limit_usd: 10.0\n  max_requests_per_minute: 20\n"
+	if err := os.WriteFile(target, []byte(seed), 0o644); err != nil {
+		t.Fatalf("seed settings: %v", err)
+	}
+	srv.cfg.Paths.SettingsPath = target
+
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/settings",
+		strings.NewReader(`{"settings":{"budget.max_requests_per_minute":30}}`))
+	withLoopbackOrigin(req)
+	rec := httptest.NewRecorder()
+	srv.Router().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/v1/settings = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	raw, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatalf("re-read settings from disk: %v", err)
+	}
+	if !strings.Contains(string(raw), "max_requests_per_minute: 30") {
+		t.Fatalf("settings on disk = %q, want max_requests_per_minute: 30", raw)
+	}
+}
+
+// settingsPathForTest points the server at a settings file inside its own data
+// root (Dir(MemoryDir)), mirroring the SecretsFile precedent above.
+func settingsPathForTest(t *testing.T, srv *Server) string {
+	t.Helper()
+	p := filepath.Join(filepath.Dir(srv.cfg.Paths.MemoryDir), "settings.yaml")
+	srv.cfg.Paths.SettingsPath = p
+	return p
+}
+
+func TestRouter_SettingsPutRejectsEmptySettingsWith400(t *testing.T) {
+	srv := newTestServer(t)
+	p := settingsPathForTest(t, srv)
+	if err := os.WriteFile(p, []byte("budget:\n  daily_limit_usd: 10.0\n"), 0o644); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/settings", strings.NewReader(`{"settings":{}}`))
+	withLoopbackOrigin(req)
+	rec := httptest.NewRecorder()
+	srv.Router().ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("empty settings = %d, want 400 (caller fault, not I/O): %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestRouter_SettingsPutOutsideDataVolumeIs409(t *testing.T) {
+	srv := newTestServer(t)
+	elsewhere := filepath.Join(t.TempDir(), "settings.yaml")
+	if err := os.WriteFile(elsewhere, []byte("budget:\n  daily_limit_usd: 10.0\n"), 0o644); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	srv.cfg.Paths.SettingsPath = elsewhere
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/settings",
+		strings.NewReader(`{"settings":{"logging.level":"debug"}}`))
+	withLoopbackOrigin(req)
+	rec := httptest.NewRecorder()
+	srv.Router().ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("settings outside the data volume = %d, want 409: %s", rec.Code, rec.Body.String())
+	}
+	raw, err := os.ReadFile(elsewhere)
+	if err != nil {
+		t.Fatalf("re-read: %v", err)
+	}
+	if strings.Contains(string(raw), "debug") {
+		t.Fatal("wrote outside the data volume (G2.2)")
+	}
+}
+
+func TestRouter_SettingsPutMissingEnvelopeIs400(t *testing.T) {
+	srv := newTestServer(t)
+	settingsPathForTest(t, srv)
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/settings",
+		strings.NewReader(`{"budget.daily_limit_usd":15.0}`))
+	withLoopbackOrigin(req)
+	rec := httptest.NewRecorder()
+	srv.Router().ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("missing settings envelope = %d, want 400: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestRouter_SettingsPutReportsWrittenPath(t *testing.T) {
+	srv := newTestServer(t)
+	p := settingsPathForTest(t, srv)
+	if err := os.WriteFile(p, []byte("budget:\n  daily_limit_usd: 10.0\n"), 0o644); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/settings",
+		strings.NewReader(`{"settings":{"logging.level":"warn"}}`))
+	withLoopbackOrigin(req)
+	rec := httptest.NewRecorder()
+	srv.Router().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Status          string `json:"status"`
+		Path            string `json:"path"`
+		RestartRequired bool   `json:"restart_required"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&body); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if body.Path != p {
+		t.Fatalf("path = %q, want %q - the UI must say which file is live", body.Path, p)
+	}
+	if !body.RestartRequired {
+		t.Fatal("restart_required must be true (config is immutable)")
+	}
+}
+
+func TestRouter_SettingsPutRejectsNonWholeIntegral(t *testing.T) {
+	srv := newTestServer(t)
+	p := settingsPathForTest(t, srv)
+	if err := os.WriteFile(p, []byte("budget:\n  max_requests_per_minute: 20\n"), 0o644); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/settings",
+		strings.NewReader(`{"settings":{"budget.max_requests_per_minute":2.5}}`))
+	withLoopbackOrigin(req)
+	rec := httptest.NewRecorder()
+	srv.Router().ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("non-whole integral = %d, want 400: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "must be a whole number") {
+		t.Fatalf("body = %s, want the whole-number rejection", rec.Body.String())
+	}
+	raw, readErr := os.ReadFile(p)
+	if readErr != nil {
+		t.Fatalf("re-read: %v", readErr)
+	}
+	if strings.Contains(string(raw), "2.5") {
+		t.Fatal("a rejected value reached the disk")
+	}
+}
+
+func TestRouter_SettingsPutIOFailureIs500(t *testing.T) {
+	srv := newTestServer(t)
+	root := filepath.Dir(srv.cfg.Paths.MemoryDir)
+	target := filepath.Join(root, "settings.yaml")
+	// A DIRECTORY at the settings path makes ReadFile fail with EISDIR: a real
+	// I/O fault, root-safe, and src==dst so the 409 volume rule cannot mask it.
+	if err := os.MkdirAll(target, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	srv.cfg.Paths.SettingsPath = target
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/settings",
+		strings.NewReader(`{"settings":{"logging.level":"warn"}}`))
+	withLoopbackOrigin(req)
+	rec := httptest.NewRecorder()
+	srv.Router().ServeHTTP(rec, req)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("I/O failure = %d, want 500 (not a caller fault): %s", rec.Code, rec.Body.String())
+	}
+	logBytes, readErr := os.ReadFile(srv.cfg.Logging.File)
+	if readErr != nil {
+		t.Fatalf("read log: %v", readErr)
+	}
+	if !strings.Contains(string(logBytes), "api: save settings I/O failure") {
+		t.Fatal("the 500 path must emit the Error log (G5.1: never fail silently)")
 	}
 }

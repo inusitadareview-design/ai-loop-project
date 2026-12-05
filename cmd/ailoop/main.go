@@ -31,10 +31,6 @@ import (
 // overridden at build time via ldflags (see Makefile build target).
 var Version = "dev"
 
-// defaultSettingsPath is the path to the settings file relative to
-// the working directory. Override via AILOOP_SETTINGS env var.
-const defaultSettingsPath = "config/settings.yaml"
-
 // App bundles the runtime dependencies (config + logger) shared by
 // every subcommand. Subcommands receive *App via closure, keeping the
 // cobra.Command tree pure and testable without a real filesystem.
@@ -48,10 +44,8 @@ type App struct {
 func run() error {
 	ctx := context.Background()
 
-	settingsPath := os.Getenv("AILOOP_SETTINGS")
-	if settingsPath == "" {
-		settingsPath = defaultSettingsPath
-	}
+	settingsPath := config.ResolveSettingsPath(os.Getenv("AILOOP_SETTINGS"),
+		config.DataSettingsPath, config.DefaultSettingsPath)
 
 	cfg, err := config.Load(ctx, settingsPath)
 	if err != nil {
