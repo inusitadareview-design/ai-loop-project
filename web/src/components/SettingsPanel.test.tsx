@@ -45,10 +45,10 @@ describe('SettingsPanel — settings editor', () => {
     expect(getCalls.length).toBeGreaterThan(0)
 
     // Verify fields are rendered
-    expect(screen.getByLabelText('budget.daily_limit_usd')).toBeDefined()
-    expect(screen.getByLabelText('budget.max_requests_per_minute')).toBeDefined()
-    expect(screen.getByLabelText('scheduler.enabled')).toBeDefined()
-    expect(screen.getByLabelText('logging.level')).toBeDefined()
+    expect(screen.getByLabelText('Daily spending limit')).toBeDefined()
+    expect(screen.getByLabelText('Request rate limit')).toBeDefined()
+    expect(screen.getByLabelText('Scheduler enabled')).toBeDefined()
+    expect(screen.getByLabelText('Log level')).toBeDefined()
   })
 
   it('shows error state when GET fails', async () => {
@@ -76,7 +76,7 @@ describe('SettingsPanel — settings editor', () => {
     })
 
     // Change a value
-    const input = screen.getByLabelText('budget.daily_limit_usd') as HTMLInputElement
+    const input = screen.getByLabelText('Daily spending limit') as HTMLInputElement
     fireEvent.change(input, { target: { value: '15.0' } })
 
     // Click save
@@ -104,7 +104,7 @@ describe('SettingsPanel — settings editor', () => {
 
     // One field edited; the server answers changed:[one]. values still holds 8 keys,
     // so an implementation counting local state would say 8 and fail this assertion.
-    fireEvent.change(screen.getByLabelText('logging.level'), { target: { value: 'debug' } })
+    fireEvent.change(screen.getByLabelText('Log level'), { target: { value: 'debug' } })
     fireEvent.click(screen.getByText('Save Settings'))
 
     const banner = await screen.findByText(/field\(s\) updated in/)

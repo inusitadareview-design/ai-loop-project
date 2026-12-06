@@ -2,6 +2,23 @@ import { useCallback, useEffect, useState } from 'react'
 import { useAPI } from '../hooks/useAPI'
 import './SettingsPanel.css'
 
+type Field = { key: string; label: string; unit?: string; step?: string }
+
+const BUDGET_FIELDS: Field[] = [
+  { key: 'budget.daily_limit_usd', label: 'Daily spending limit', unit: 'USD', step: '0.01' },
+  { key: 'budget.max_requests_per_minute', label: 'Request rate limit', unit: 'req/min', step: '1' },
+  { key: 'budget.cost_per_1k_input_tokens', label: 'Input token cost', unit: 'USD/1k', step: '0.000001' },
+  { key: 'budget.cost_per_1k_output_tokens', label: 'Output token cost', unit: 'USD/1k', step: '0.000001' },
+  { key: 'budget.backoff_base_seconds', label: 'Retry backoff base', unit: 's', step: '1' },
+]
+
+const TOGGLE_FIELDS: Field[] = [
+  { key: 'scheduler.enabled', label: 'Scheduler enabled' },
+  { key: 'pipeline.require_review', label: 'Require human review' },
+]
+
+const LEVELS = ['debug', 'info', 'warn', 'error']
+
 /**
  * Settings editor for the 8 allowlisted fields (v1.134.0).
  * Reads current values via GET /api/v1/settings, writes via PUT /api/v1/settings.
@@ -55,88 +72,114 @@ export default function SettingsPanel() {
   }
 
   if (loadState === 'loading') {
-    return <div className="settings-panel">Loading settings…</div>
+    return (
+      <section className="settings-panel">
+        <h2 className="settings-title">Settings</h2>
+        <p className="settings-loading" role="status">Loading settings…</p>
+      </section>
+    )
   }
 
   if (loadState === 'error') {
     return (
-      <div className="settings-panel">
-        <p className="settings-error">Could not load settings: {loadError}</p>
-        <button onClick={() => void load()}>Retry</button>
-      </div>
+      <section className="settings-panel">
+        <h2 className="settings-title">Settings</h2>
+        <p className="settings-error" role="alert">Could not load settings: {loadError}</p>
+        <div>
+          <button className="btn btn--secondary btn--small" onClick={() => void load()}>Retry</button>
+        </div>
+      </section>
     )
   }
 
-  const numericFields = [
-    'budget.daily_limit_usd',
-    'budget.max_requests_per_minute',
-    'budget.cost_per_1k_input_tokens',
-    'budget.cost_per_1k_output_tokens',
-    'budget.backoff_base_seconds',
-  ]
-  const boolFields = ['scheduler.enabled', 'pipeline.require_review']
-  const selectFields = ['logging.level']
-
   return (
-    <div className="settings-panel">
-      <h2>Settings</h2>
-      <p className="settings-hint">
-        These fields are stored in data/settings.yaml. Changes require a backend restart to apply.
-      </p>
+    <section className="settings-panel">
+      <header className="settings-header">
+        <div className="settings-heading">
+          <h2 className="settings-title">Settings</h2>
+          <p className="settings-subtitle">Runtime configuration written to data/settings.yaml</p>
+        </div>
+        <span className="settings-badge">8 fields</span>
+      </header>
 
-      {saveError && <p className="settings-error">{saveError}</p>}
+      {saveError && <p className="settings-error" role="alert">{saveError}</p>}
       {restartRequired && (
-        <p className="settings-restart">
+        <p className="settings-restart" role="status">
           {changedKeys.length} field(s) updated in {writtenPath}. Restart the backend to apply.
         </p>
       )}
 
       <div className="settings-form">
-        {numericFields.map(key => (
-          <div key={key} className="settings-field">
-            <label htmlFor={key}>{key}</label>
-            <input
-              id={key}
-              type="number"
-              step="any"
-              value={values[key] ?? ''}
-              onChange={e => handleChange(key, parseFloat(e.target.value) || 0)}
-            />
+        <fieldset className="settings-group">
+          <legend className="settings-legend">Budget</legend>
+          <div className="settings-grid">
+            {BUDGET_FIELDS.map(f => (
+              <div key={f.key} className="settings-field">
+                <label className="settings-label" htmlFor={f.key}>{f.label}</label>
+                <code className="settings-key">{f.key}</code>
+                <div className="settings-control">
+                  <input
+                    id={f.key}
+                    className="settings-input"
+                    type="number"
+                    step={f.step}
+                    value={values[f.key] ?? ''}
+                    onChange={e => handleChange(f.key, parseFloat(e.target.value) || 0)}
+                  />
+                  {f.unit && <span className="settings-unit">{f.unit}</span>}
+                </div>
+              </div>
+            ))}
           </div>
-        ))}
+        </fieldset>
 
-        {boolFields.map(key => (
-          <div key={key} className="settings-field">
-            <label htmlFor={key}>{key}</label>
-            <input
-              id={key}
-              type="checkbox"
-              checked={values[key] === true}
-              onChange={e => handleChange(key, e.target.checked)}
-            />
+        <fieldset className="settings-group">
+          <legend className="settings-legend">Execution</legend>
+          <div className="settings-grid">
+            {TOGGLE_FIELDS.map(f => (
+              <div key={f.key} className="settings-field">
+                <label className="settings-label" htmlFor={f.key}>{f.label}</label>
+                <code className="settings-key">{f.key}</code>
+                <div className="settings-toggle">
+                  <input
+                    id={f.key}
+                    type="checkbox"
+                    role="switch"
+                    checked={values[f.key] === true}
+                    onChange={e => handleChange(f.key, e.target.checked)}
+                  />
+                  <span className="settings-toggle-state">{values[f.key] === true ? 'on' : 'off'}</span>
+                </div>
+              </div>
+            ))}
           </div>
-        ))}
+        </fieldset>
 
-        {selectFields.map(key => (
-          <div key={key} className="settings-field">
-            <label htmlFor={key}>{key}</label>
-            <select
-              id={key}
-              value={values[key] ?? 'info'}
-              onChange={e => handleChange(key, e.target.value)}
-            >
-              <option value="debug">debug</option>
-              <option value="info">info</option>
-              <option value="warn">warn</option>
-              <option value="error">error</option>
-            </select>
+        <fieldset className="settings-group">
+          <legend className="settings-legend">Logging</legend>
+          <div className="settings-grid">
+            <div className="settings-field">
+              <label className="settings-label" htmlFor="logging.level">Log level</label>
+              <code className="settings-key">logging.level</code>
+              <select
+                id="logging.level"
+                className="settings-input"
+                value={values['logging.level'] ?? 'info'}
+                onChange={e => handleChange('logging.level', e.target.value)}
+              >
+                {LEVELS.map(l => <option key={l} value={l}>{l}</option>)}
+              </select>
+            </div>
           </div>
-        ))}
+        </fieldset>
+      </div>
 
+      <footer className="settings-footer">
+        <span className="settings-foot-note">Changes apply after a backend restart.</span>
         <button className="btn btn--primary" onClick={handleSubmit} disabled={saving}>
           {saving ? 'Saving…' : 'Save Settings'}
         </button>
-      </div>
-    </div>
+      </footer>
+    </section>
   )
 }

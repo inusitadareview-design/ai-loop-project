@@ -54,7 +54,7 @@ describe('App — settings route reaches both settings panels', () => {
     // The shell renders ROUTE_TITLES[route] as an h2 (App.tsx:224), so a heading
     // named 'Settings' exists even with the panel UNMOUNTED — measured NO-KILL.
     // Only SettingsPanel renders a field label and the Save button.
-    const field = await screen.findByLabelText('budget.daily_limit_usd')
+    const field = await screen.findByLabelText('Daily spending limit')
     expect(field).toBeInTheDocument()
     const save = screen.getByRole('button', { name: 'Save Settings' })
 
@@ -68,7 +68,7 @@ describe('App — settings route reaches both settings panels', () => {
     render(<App />)
     await screen.findByText(/No pipelines yet/)
     expect(screen.queryByRole('heading', { name: 'Secrets' })).not.toBeInTheDocument()
-    expect(screen.queryByLabelText('budget.daily_limit_usd')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Daily spending limit')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Save Settings' })).not.toBeInTheDocument()
   })
 })
