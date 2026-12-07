@@ -16,7 +16,9 @@ import (
 )
 
 var validEnvironments = map[string]bool{"development": true, "staging": true, "production": true}
-var validStrategies = map[string]bool{"fallback": true, "cheapest": true, "fastest": true}
+
+// Only fallback is implemented: cheapest/fastest were accepted but never branched.
+var validStrategies = map[string]bool{"fallback": true}
 var validLogLevels = map[string]bool{"trace": true, "debug": true, "info": true, "warn": true, "error": true}
 
 // Config is the immutable runtime configuration of the AI Loop Project.
@@ -359,7 +361,7 @@ func buildConfig(fc fileConfig) (*Config, error) {
 		MaxRequestsRetries: intVal(fc.Routing.MaxRequestsRetries, defaultRoutMaxRetries),
 	}
 	if !validStrategies[rout.Strategy] {
-		return nil, fmt.Errorf("invalid value for routing.strategy: got %q", rout.Strategy)
+		return nil, fmt.Errorf("invalid value for routing.strategy: got %q (only fallback is implemented)", rout.Strategy)
 	}
 	for _, p := range fc.Routing.FallbackChain {
 		if p != "" {

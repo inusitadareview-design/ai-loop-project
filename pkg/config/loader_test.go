@@ -164,6 +164,78 @@ server:
 			wantErr: "parse settings file",
 		},
 		{
+			name: "strategy_cheapest_rejected",
+			setup: func(t *testing.T) string {
+				dataDir := t.TempDir()
+				// logging.file MUST be absolute: the relative default writes into the
+				// source tree (G2.2, RULES -> Config). minimalSettings omits it.
+				content := fmt.Sprintf(`routing:
+  strategy: cheapest
+  fallback_chain:
+    - omniroute
+budget:
+  daily_limit_usd: 1
+logging:
+  file: %q
+paths:
+  memory_dir: %q
+  outputs_dir: %q
+  logs_dir: %q
+  cache_dir: %q
+`, filepath.Join(dataDir, "ai_loop.log"), dataDir, dataDir, dataDir, dataDir)
+				return writeSettingsFile(t, content)
+			},
+			wantErr: `got "cheapest" (only fallback is implemented)`,
+		},
+		{
+			name: "strategy_fastest_rejected",
+			setup: func(t *testing.T) string {
+				dataDir := t.TempDir()
+				// logging.file MUST be absolute: the relative default writes into the
+				// source tree (G2.2, RULES -> Config). minimalSettings omits it.
+				content := fmt.Sprintf(`routing:
+  strategy: fastest
+  fallback_chain:
+    - omniroute
+budget:
+  daily_limit_usd: 1
+logging:
+  file: %q
+paths:
+  memory_dir: %q
+  outputs_dir: %q
+  logs_dir: %q
+  cache_dir: %q
+`, filepath.Join(dataDir, "ai_loop.log"), dataDir, dataDir, dataDir, dataDir)
+				return writeSettingsFile(t, content)
+			},
+			wantErr: `got "fastest" (only fallback is implemented)`,
+		},
+		{
+			name: "strategy_bogus_rejected",
+			setup: func(t *testing.T) string {
+				dataDir := t.TempDir()
+				// logging.file MUST be absolute: the relative default writes into the
+				// source tree (G2.2, RULES -> Config). minimalSettings omits it.
+				content := fmt.Sprintf(`routing:
+  strategy: bogus
+  fallback_chain:
+    - omniroute
+budget:
+  daily_limit_usd: 1
+logging:
+  file: %q
+paths:
+  memory_dir: %q
+  outputs_dir: %q
+  logs_dir: %q
+  cache_dir: %q
+`, filepath.Join(dataDir, "ai_loop.log"), dataDir, dataDir, dataDir, dataDir)
+				return writeSettingsFile(t, content)
+			},
+			wantErr: `got "bogus" (only fallback is implemented)`,
+		},
+		{
 			name: "negative_budget_rejected",
 			setup: func(t *testing.T) string {
 				dataDir := t.TempDir()
