@@ -348,6 +348,140 @@ paths:
 	}
 }
 
+// v1.137.0: every numeric settings field carries a bound. The needle covers field,
+// value AND allowed range, so a hostile implementation dropping any of them fails.
+// Each case builds its OWN yaml with an absolute logging.file: minimalSettings omits
+// it and the relative default writes into the source tree (G2.2).
+func TestLoad_NumericBounds(t *testing.T) {
+	cases := []struct {
+		field string
+		block string
+		line  string
+		want  string
+	}{
+		{
+			field: "providers.timeout_seconds",
+			block: "providers",
+			line:  "timeout_seconds: 9000",
+			want:  `providers.timeout_seconds: got 9000 (allowed 1-180)`,
+		},
+		{
+			field: "routing.timeout_seconds",
+			block: "routing",
+			line:  "timeout_seconds: 9000",
+			want:  `routing.timeout_seconds: got 9000 (allowed 1-180)`,
+		},
+		{
+			field: "routing.max_requests_retries",
+			block: "routing",
+			line:  "max_requests_retries: 50",
+			want:  `routing.max_requests_retries: got 50 (allowed 0-5, fixed by G1.2)`,
+		},
+		{
+			field: "budget.max_requests_per_minute",
+			block: "budget",
+			line:  "max_requests_per_minute: 99999",
+			want:  `budget.max_requests_per_minute: got 99999 (allowed 1-1000)`,
+		},
+		{
+			field: "budget.backoff_base_seconds",
+			block: "budget",
+			line:  "backoff_base_seconds: 900",
+			want:  `budget.backoff_base_seconds: got 900 (allowed 1-60)`,
+		},
+		{
+			field: "logging.max_size_mb",
+			block: "logging",
+			line:  "max_size_mb: 99999",
+			want:  `logging.max_size_mb: got 99999 (allowed 1-1024)`,
+		},
+		{
+			field: "logging.max_backups",
+			block: "logging",
+			line:  "max_backups: 50",
+			want:  `logging.max_backups: got 50 (allowed 0-5, fixed by G3.3)`,
+		},
+		{
+			field: "scheduler.max_concurrent_pipelines",
+			block: "scheduler",
+			line:  "max_concurrent_pipelines: 64",
+			want:  `scheduler.max_concurrent_pipelines: got 64 (allowed 1-1)`,
+		},
+		{
+			field: "scheduler.lock_stale_seconds",
+			block: "scheduler",
+			line:  "lock_stale_seconds: 9999999",
+			want:  `scheduler.lock_stale_seconds: got 9999999 (allowed 60-86400)`,
+		},
+		{
+			field: "pipeline.max_iterations",
+			block: "pipeline",
+			line:  "max_iterations: 50000",
+			want:  `pipeline.max_iterations: got 50000 (allowed 1-500)`,
+		},
+		{
+			field: "pipeline.dead_loop_failures",
+			block: "pipeline",
+			line:  "dead_loop_failures: 9999",
+			want:  `pipeline.dead_loop_failures: got 9999 (allowed 1-10)`,
+		},
+		{
+			field: "server.port",
+			block: "server",
+			line:  "port: 99999",
+			want:  `server.port: got 99999 (allowed 1024-65535)`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.field, func(t *testing.T) {
+			d := t.TempDir()
+			y := fmt.Sprintf(`routing:
+  fallback_chain:
+    - omniroute
+budget:
+  daily_limit_usd: 1
+logging:
+  file: %q
+paths:
+  memory_dir: %q
+  outputs_dir: %q
+  logs_dir: %q
+  cache_dir: %q
+`, filepath.Join(d, "ai_loop.log"), d, d, d, d)
+			if tc.block == "routing" || tc.block == "logging" || tc.block == "budget" {
+				y = strings.Replace(y, tc.block+":\n", tc.block+":\n  "+tc.line+"\n", 1)
+			} else {
+				y = tc.block + ":\n  " + tc.line + "\n" + y
+			}
+			_, err := Load(context.Background(), writeSettingsFile(t, y))
+			if err == nil {
+				t.Fatalf("expected rejection of %s", tc.line)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error %q missing %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// v1.137.0: a bound whose field is absent from the value map must fail LOUDLY,
+// never silently skip validation (G5.1). Drives the guard directly, plus the
+// accepted boundary value so the instrument is not rejection-only.
+func TestValidateNumericBounds_UnknownField(t *testing.T) {
+	bounds := map[string]numericBound{"ghost.field": {1, 5, ""}}
+	err := validateNumericBounds(bounds, map[string]int{"other.field": 3})
+	if err == nil {
+		t.Fatal("expected a loud error for a bound with no matching value")
+	}
+	if !strings.Contains(err.Error(), `bound declared for unknown field "ghost.field"`) {
+		t.Fatalf("error %q does not name the orphan bound", err)
+	}
+	if err := validateNumericBounds(map[string]numericBound{"a.b": {1, 5, ""}},
+		map[string]int{"a.b": 5}); err != nil {
+		t.Fatalf("boundary value 5 must be accepted: %v", err)
+	}
+}
+
 func TestLoad_WebhooksSecretEnvVar(t *testing.T) {
 	tmp := t.TempDir()
 	settingsPath := filepath.Join(tmp, "settings.yaml")

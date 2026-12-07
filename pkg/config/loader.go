@@ -21,6 +21,29 @@ var validEnvironments = map[string]bool{"development": true, "staging": true, "p
 var validStrategies = map[string]bool{"fallback": true}
 var validLogLevels = map[string]bool{"trace": true, "debug": true, "info": true, "warn": true, "error": true}
 
+// numericBounds caps every numeric settings field. A non-empty law marks a bound fixed
+// by a law (not overridable); the rest are sanity ceilings (owner decision 2026-12-07).
+// max_concurrent_pipelines is pinned to 1 until the backoff() *rand.Rand race is fixed.
+type numericBound struct {
+	min, max int
+	law      string
+}
+
+var numericBounds = map[string]numericBound{
+	"providers.timeout_seconds":          {1, 180, ""},
+	"routing.timeout_seconds":            {1, 180, ""},
+	"routing.max_requests_retries":       {0, 5, "G1.2"},
+	"budget.max_requests_per_minute":     {1, 1000, ""},
+	"budget.backoff_base_seconds":        {1, 60, ""},
+	"logging.max_size_mb":                {1, 1024, ""},
+	"logging.max_backups":                {0, 5, "G3.3"},
+	"scheduler.max_concurrent_pipelines": {1, 1, ""},
+	"scheduler.lock_stale_seconds":       {60, 86400, ""},
+	"pipeline.max_iterations":            {1, 500, ""},
+	"pipeline.dead_loop_failures":        {1, 10, ""},
+	"server.port":                        {1024, 65535, ""},
+}
+
 // Config is the immutable runtime configuration of the AI Loop Project.
 type Config struct {
 	App       App
@@ -437,12 +460,51 @@ func buildConfig(fc fileConfig) (*Config, error) {
 		})
 	}
 
+	// One table-driven pass. A bound declared for a field absent from the value map
+	// fails LOUDLY instead of silently skipping validation (G5.1).
+	numeric := map[string]int{
+		"providers.timeout_seconds":          prov.TimeoutSeconds,
+		"routing.timeout_seconds":            rout.TimeoutSeconds,
+		"routing.max_requests_retries":       rout.MaxRequestsRetries,
+		"budget.max_requests_per_minute":     bud.MaxRequestsPerMinute,
+		"budget.backoff_base_seconds":        bud.BackoffBaseSeconds,
+		"logging.max_size_mb":                log.MaxSizeMB,
+		"logging.max_backups":                log.MaxBackups,
+		"scheduler.max_concurrent_pipelines": sch.MaxConcurrentPipelines,
+		"scheduler.lock_stale_seconds":       sch.LockStaleSeconds,
+		"pipeline.max_iterations":            pip.MaxIterations,
+		"pipeline.dead_loop_failures":        pip.DeadLoopFailures,
+		"server.port":                        srv.Port,
+	}
+	if err := validateNumericBounds(numericBounds, numeric); err != nil {
+		return nil, err
+	}
+
 	return &Config{
 		App: app, Providers: prov, Routing: rout, Budget: bud,
 		Logging: log, Paths: pat, Scheduler: sch, Pipeline: pip, Server: srv,
 		Webhooks: wh,
 		Alerts:   alerts,
 	}, nil
+}
+
+// validateNumericBounds is the single table-driven pass. A bound declared for a
+// field absent from values fails LOUDLY instead of silently skipping (G5.1).
+// Extracted so a test can drive the mismatch directly.
+func validateNumericBounds(bounds map[string]numericBound, values map[string]int) error {
+	for field, b := range bounds {
+		v, ok := values[field]
+		if !ok {
+			return fmt.Errorf("bound declared for unknown field %q", field)
+		}
+		if v < b.min || v > b.max {
+			if b.law != "" {
+				return fmt.Errorf("invalid value for %s: got %d (allowed %d-%d, fixed by %s)", field, v, b.min, b.max, b.law)
+			}
+			return fmt.Errorf("invalid value for %s: got %d (allowed %d-%d)", field, v, b.min, b.max)
+		}
+	}
+	return nil
 }
 
 func strVal(p *string, def string) string {
