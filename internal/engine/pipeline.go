@@ -141,6 +141,49 @@ func (p *Pipeline) Validate() error {
 		}
 	}
 
+	numeric := map[string]int64{
+		"model.max_tokens":             int64(p.Model.MaxTokens),
+		"limits.max_retries_per_stage": int64(p.Limits.MaxRetriesPerStage),
+		"limits.dead_loop_failures":    int64(p.Limits.DeadLoopFailures),
+		"cache.ttl_minutes":            int64(p.Cache.TTLMinutes),
+		"cache.max_entries":            int64(p.Cache.MaxEntries),
+		"cache.max_bytes":              p.Cache.MaxBytes,
+		"memory.compress_after_runs":   int64(p.Memory.CompressAfterRuns),
+	}
+	if err := validatePipelineBounds(p.Name, pipelineNumericBounds, numeric); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+// v1.138.0: bounds for every INTEGER numeric field. Floors are 0 because this loader
+// applies NO defaults - yaml.Unmarshal leaves zero for an absent field, so a floor of 1
+// would refuse every YAML that omits it (G6.1). int64 covers Cache.MaxBytes losslessly.
+type pipelineBound struct{ min, max int64 }
+
+var pipelineNumericBounds = map[string]pipelineBound{
+	"model.max_tokens":             {0, 131072},
+	"limits.max_retries_per_stage": {0, 10},
+	"limits.dead_loop_failures":    {0, 10},
+	"cache.ttl_minutes":            {0, 10080},
+	"cache.max_entries":            {0, 100000},
+	"cache.max_bytes":              {0, 10737418240},
+	"memory.compress_after_runs":   {0, 10000},
+}
+
+// validatePipelineBounds fails LOUDLY on a bound with no matching value (G5.1).
+// Extracted so a test can drive the orphan guard directly.
+func validatePipelineBounds(name string, bounds map[string]pipelineBound, values map[string]int64) error {
+	for field, b := range bounds {
+		v, ok := values[field]
+		if !ok {
+			return fmt.Errorf("pipeline %q: bound declared for unknown field %q", name, field)
+		}
+		if v < b.min || v > b.max {
+			return fmt.Errorf("pipeline %q: invalid value for %s: got %d (allowed %d-%d)", name, field, v, b.min, b.max)
+		}
+	}
 	return nil
 }
 

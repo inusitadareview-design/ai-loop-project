@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -75,6 +76,64 @@ memory:
   store_outputs: true
   compress_after_runs: 5
 `
+
+// v1.138.0: every INTEGER numeric field of the pipeline YAML carries a bound.
+// Floors are 0 because THIS loader applies no defaults (yaml.Unmarshal leaves zero
+// for an absent field) - a floor of 1 would refuse every YAML that omits the field.
+// Each case writes its OWN minimal YAML through the package helper.
+func TestLoadPipeline_NumericBounds(t *testing.T) {
+	cases := []struct {
+		name    string
+		section string
+		line    string
+		wantErr string
+	}{
+		{"model_max_tokens", "model", "max_tokens: 999999", "model.max_tokens: got 999999 (allowed 0-131072)"},
+		{"limits_max_retries", "limits", "max_retries_per_stage: 999", "limits.max_retries_per_stage: got 999 (allowed 0-10)"},
+		{"limits_dead_loop", "limits", "dead_loop_failures: 999", "limits.dead_loop_failures: got 999 (allowed 0-10)"},
+		{"cache_ttl", "cache", "ttl_minutes: 999999", "cache.ttl_minutes: got 999999 (allowed 0-10080)"},
+		{"cache_max_entries", "cache", "max_entries: 9999999", "cache.max_entries: got 9999999 (allowed 0-100000)"},
+		{"cache_max_bytes", "cache", "max_bytes: 999999999999", "cache.max_bytes: got 999999999999 (allowed 0-10737418240)"},
+		{"memory_compress", "memory", "compress_after_runs: 999999", "memory.compress_after_runs: got 999999 (allowed 0-10000)"},
+		{"negative_ttl", "cache", "ttl_minutes: -5", "cache.ttl_minutes: got -5 (allowed 0-10080)"},
+		{"boundary_max_bytes_accepted", "cache", "max_bytes: 10737418240", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			y := "name: bound_probe\nstages:\n  - id: s1\n    action: generate\n    output_key: out\n" +
+				tc.section + ":\n  " + tc.line + "\n"
+			_, err := LoadPipeline(context.Background(), writeTestPipeline(t, y))
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("boundary value must be accepted: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("expected rejection containing %q", tc.wantErr)
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("error %q missing %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+// The orphan guard is production code, so it needs a test that can drive it directly.
+func TestValidatePipelineBounds_UnknownField(t *testing.T) {
+	bounds := map[string]pipelineBound{"ghost.field": {0, 5}}
+	err := validatePipelineBounds("probe", bounds, map[string]int64{"other.field": 3})
+	if err == nil {
+		t.Fatal("expected a loud error for a bound with no matching value")
+	}
+	if !strings.Contains(err.Error(), `bound declared for unknown field "ghost.field"`) {
+		t.Fatalf("error %q does not name the orphan bound", err)
+	}
+	if err := validatePipelineBounds("probe", map[string]pipelineBound{"a.b": {0, 5}},
+		map[string]int64{"a.b": 5}); err != nil {
+		t.Fatalf("boundary value 5 must be accepted: %v", err)
+	}
+}
 
 func TestLoadPipeline_Valid(t *testing.T) {
 	path := writeTestPipeline(t, validPipelineYAML)
