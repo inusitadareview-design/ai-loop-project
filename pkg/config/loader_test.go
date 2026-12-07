@@ -488,18 +488,37 @@ func TestValidateNumericBounds_UnknownField(t *testing.T) {
 // Each case writes its OWN yaml with an absolute logging.file (G2.2).
 func TestLoad_LimitsOverride(t *testing.T) {
 	cases := []struct {
-		name    string
-		extra   string
-		line    string
-		wantErr string
+		name     string
+		extra    string
+		line     string
+		wantErr  string
+		wantWarn string
 	}{
 		{
 			name: "soft_exceeded_with_override_loads",
 			extra: `limits_override:
   routing.timeout_seconds: 9000
 `,
-			line:    "timeout_seconds: 9000",
-			wantErr: "",
+			line:     "timeout_seconds: 9000",
+			wantErr:  "",
+			wantWarn: "routing.timeout_seconds = 9000 is outside the recommended 1-180",
+		},
+		{
+			name: "override_value_diverges_refused",
+			extra: `limits_override:
+  routing.timeout_seconds: 9000
+`,
+			line:    "timeout_seconds: 999999",
+			wantErr: `limits_override for routing.timeout_seconds declares 9000 but the value is 999999; they must match`,
+		},
+		{
+			name: "below_min_with_override_loads",
+			extra: `limits_override:
+  routing.timeout_seconds: 0
+`,
+			line:     "timeout_seconds: 0",
+			wantErr:  "",
+			wantWarn: "routing.timeout_seconds = 0 is outside the recommended 1-180",
 		},
 		{
 			name: "law_bound_ignores_override",
@@ -544,8 +563,8 @@ paths:
 				if len(w) != 1 {
 					t.Fatalf("LimitWarnings() = %d entries, want 1: %v", len(w), w)
 				}
-				if !strings.Contains(w[0], "routing.timeout_seconds = 9000 exceeds the recommended 1-180") {
-					t.Fatalf("warning %q does not name field, value and range", w[0])
+				if !strings.Contains(w[0], tc.wantWarn) {
+					t.Fatalf("warning %q missing %q", w[0], tc.wantWarn)
 				}
 				return
 			}

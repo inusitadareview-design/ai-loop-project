@@ -513,8 +513,11 @@ func validateNumericBounds(bounds map[string]numericBound, values map[string]int
 			if b.law != "" {
 				return nil, fmt.Errorf("invalid value for %s: got %d (allowed %d-%d, fixed by %s)", field, v, b.min, b.max, b.law)
 			}
-			if _, ok := overrides[field]; ok {
-				warnings = append(warnings, fmt.Sprintf("%s = %d exceeds the recommended %d-%d; accepted via limits_override", field, v, b.min, b.max))
+			if declared, ok := overrides[field]; ok {
+				if declared != v {
+					return nil, fmt.Errorf("limits_override for %s declares %d but the value is %d; they must match", field, declared, v)
+				}
+				warnings = append(warnings, fmt.Sprintf("%s = %d is outside the recommended %d-%d; accepted via limits_override", field, v, b.min, b.max))
 				continue
 			}
 			return nil, fmt.Errorf("invalid value for %s: got %d (allowed %d-%d)", field, v, b.min, b.max)
