@@ -259,6 +259,70 @@ func TestCall_429_ExhaustedRetries(t *testing.T) {
 	}
 }
 
+// v1.135.0: routing.max_requests_retries reaches the 429 loop. The configured
+// limit is asserted as a LITERAL — an assertion against maxRetries429 would stay
+// green whatever the config says (RULES -> Tests: no self-referential instrument).
+func TestCall_429_HonoursConfiguredRetryLimit(t *testing.T) {
+	var calls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+
+	c := testClient(t)
+	c.SetRateLimitRetries(2)
+	_, err := c.Call(context.Background(), CallRequest{
+		Method:  "POST",
+		URLs:    []string{srv.URL},
+		Timeout: 5 * time.Second,
+	})
+	if err == nil {
+		t.Fatal("expected error after exhausting the configured 429 limit")
+	}
+	if !strings.Contains(err.Error(), "429") {
+		t.Fatalf("error = %v, want 429 mention", err)
+	}
+	// 1 initial + 2 configured retries = 3 total.
+	if got := atomic.LoadInt32(&calls); got != 3 {
+		t.Fatalf("calls = %d, want 3 (1 initial + 2 configured retries)", got)
+	}
+}
+
+func TestCall_429_RetryLimitDefaults(t *testing.T) {
+	cases := []struct {
+		name string
+		set  int
+		want int32
+	}{
+		{"zero keeps the default", 0, 1 + maxRetries429},
+		{"negative keeps the default", -7, 1 + maxRetries429},
+		{"one configured retry", 1, 2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				atomic.AddInt32(&calls, 1)
+				w.WriteHeader(http.StatusTooManyRequests)
+			}))
+			defer srv.Close()
+			c := testClient(t)
+			c.SetRateLimitRetries(tc.set)
+			if _, err := c.Call(context.Background(), CallRequest{
+				Method:  "POST",
+				URLs:    []string{srv.URL},
+				Timeout: 5 * time.Second,
+			}); err == nil {
+				t.Fatal("expected error after exhausting 429 retries")
+			}
+			if got := atomic.LoadInt32(&calls); got != tc.want {
+				t.Fatalf("calls = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
 // --- Fallback chain ----------------------------------------------------
 
 func TestCall_FallbackChain_FirstFailsSecondSucceeds(t *testing.T) {

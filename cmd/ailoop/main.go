@@ -177,6 +177,9 @@ func (a *App) runDashboard(ctx context.Context) error {
 
 	// Build router client with tracer for HTTP call logging.
 	routerClient := router.NewClient(tracer)
+	// routing.max_requests_retries reaches the 429 loop here, once at boot.
+	// Config is immutable at runtime; 0/absent keeps the built-in default (G6.1).
+	routerClient.SetRateLimitRetries(a.Config.Routing.MaxRequestsRetries)
 
 	// Build resolver for provider discovery.
 	resolver := router.NewResolver(a.Config, a.Logger)

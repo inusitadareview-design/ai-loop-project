@@ -120,6 +120,11 @@ type Client struct {
 	rand      *rand.Rand
 	backoffFn func(attempt int) time.Duration
 
+	// maxRateLimitRetries caps the 429 retry loop. 0 or negative keeps the
+	// built-in default, so an absent config value preserves behaviour (G6.1).
+	// Set once at construction from cfg.Routing.MaxRequestsRetries.
+	maxRateLimitRetries int
+
 	baseTransport *http.Transport
 	transports    sync.Map // url -> tracer-wrapped RoundTripper (cached)
 }
@@ -135,6 +140,18 @@ func NewClient(tracer *observability.Tracer) *Client {
 			IdleConnTimeout:     90 * time.Second,
 		},
 	}
+}
+
+// SetRateLimitRetries caps the 429 retry loop from configuration.
+// n <= 0 keeps the built-in default (G6.1: absent config = current behaviour).
+func (c *Client) SetRateLimitRetries(n int) { c.maxRateLimitRetries = n }
+
+// rateLimitRetries is the effective 429 cap for this client.
+func (c *Client) rateLimitRetries() int {
+	if c.maxRateLimitRetries > 0 {
+		return c.maxRateLimitRetries
+	}
+	return maxRetries429
 }
 
 // transportFor returns a cached, tracer-wrapped transport. The cache key
@@ -254,7 +271,7 @@ func (c *Client) callURL(ctx context.Context, req CallRequest, url string) (*Cal
 			}, nil
 
 		case result.StatusCode == http.StatusTooManyRequests:
-			if attempt429 >= maxRetries429 {
+			if attempt429 >= c.rateLimitRetries() {
 				return nil, fmt.Errorf("router: 429 rate limit on %s exhausted after %d attempts: body=%s",
 					url, attempt429+1, truncate(result.Body, 200))
 			}
