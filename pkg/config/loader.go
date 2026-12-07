@@ -59,6 +59,8 @@ type Config struct {
 	// Sprint 18c: failure/pause alerts via configurable channels.
 	Alerts  Alerts `yaml:"alerts"`
 	secrets map[string]string
+	// v1.137.1: values accepted above a SOFT bound via limits_override.
+	limitWarnings []string
 }
 
 type Alerts struct {
@@ -195,6 +197,8 @@ type fileConfig struct {
 	Server    fileServer    `yaml:"server"`
 	Webhooks  fileWebhooks  `yaml:"webhooks"`
 	Alerts    fileAlerts    `yaml:"alerts"`
+	// v1.137.1: deliberate per-field exceptions to the SOFT numeric bounds only.
+	LimitsOverride map[string]int `yaml:"limits_override"`
 }
 
 type fileApp struct {
@@ -476,35 +480,47 @@ func buildConfig(fc fileConfig) (*Config, error) {
 		"pipeline.dead_loop_failures":        pip.DeadLoopFailures,
 		"server.port":                        srv.Port,
 	}
-	if err := validateNumericBounds(numericBounds, numeric); err != nil {
+	warnings, err := validateNumericBounds(numericBounds, numeric, fc.LimitsOverride)
+	if err != nil {
 		return nil, err
 	}
 
 	return &Config{
 		App: app, Providers: prov, Routing: rout, Budget: bud,
 		Logging: log, Paths: pat, Scheduler: sch, Pipeline: pip, Server: srv,
-		Webhooks: wh,
-		Alerts:   alerts,
+		Webhooks:      wh,
+		Alerts:        alerts,
+		limitWarnings: warnings,
 	}, nil
 }
 
 // validateNumericBounds is the single table-driven pass. A bound declared for a
 // field absent from values fails LOUDLY instead of silently skipping (G5.1).
 // Extracted so a test can drive the mismatch directly.
-func validateNumericBounds(bounds map[string]numericBound, values map[string]int) error {
+func validateNumericBounds(bounds map[string]numericBound, values map[string]int, overrides map[string]int) ([]string, error) {
+	for field := range overrides {
+		if _, ok := bounds[field]; !ok {
+			return nil, fmt.Errorf("limits_override names unknown field %q", field)
+		}
+	}
+	var warnings []string
 	for field, b := range bounds {
 		v, ok := values[field]
 		if !ok {
-			return fmt.Errorf("bound declared for unknown field %q", field)
+			return nil, fmt.Errorf("bound declared for unknown field %q", field)
 		}
 		if v < b.min || v > b.max {
 			if b.law != "" {
-				return fmt.Errorf("invalid value for %s: got %d (allowed %d-%d, fixed by %s)", field, v, b.min, b.max, b.law)
+				return nil, fmt.Errorf("invalid value for %s: got %d (allowed %d-%d, fixed by %s)", field, v, b.min, b.max, b.law)
 			}
-			return fmt.Errorf("invalid value for %s: got %d (allowed %d-%d)", field, v, b.min, b.max)
+			if _, ok := overrides[field]; ok {
+				warnings = append(warnings, fmt.Sprintf("%s = %d exceeds the recommended %d-%d; accepted via limits_override", field, v, b.min, b.max))
+				continue
+			}
+			return nil, fmt.Errorf("invalid value for %s: got %d (allowed %d-%d)", field, v, b.min, b.max)
 		}
 	}
-	return nil
+	return warnings, nil
 }
 
 func strVal(p *string, def string) string {
@@ -612,6 +628,14 @@ func (c *Config) Secrets() map[string]string {
 	for k, v := range c.secrets {
 		out[k] = v
 	}
+	return out
+}
+
+// LimitWarnings reports values accepted above a SOFT bound via limits_override.
+// Defensive copy, mirroring Routing.FallbackChain().
+func (c *Config) LimitWarnings() []string {
+	out := make([]string, len(c.limitWarnings))
+	copy(out, c.limitWarnings)
 	return out
 }
 

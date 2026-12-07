@@ -469,16 +469,93 @@ paths:
 // accepted boundary value so the instrument is not rejection-only.
 func TestValidateNumericBounds_UnknownField(t *testing.T) {
 	bounds := map[string]numericBound{"ghost.field": {1, 5, ""}}
-	err := validateNumericBounds(bounds, map[string]int{"other.field": 3})
+	_, err := validateNumericBounds(bounds, map[string]int{"other.field": 3}, nil)
 	if err == nil {
 		t.Fatal("expected a loud error for a bound with no matching value")
 	}
 	if !strings.Contains(err.Error(), `bound declared for unknown field "ghost.field"`) {
 		t.Fatalf("error %q does not name the orphan bound", err)
 	}
-	if err := validateNumericBounds(map[string]numericBound{"a.b": {1, 5, ""}},
-		map[string]int{"a.b": 5}); err != nil {
+	if _, err := validateNumericBounds(map[string]numericBound{"a.b": {1, 5, ""}},
+		map[string]int{"a.b": 5}, nil); err != nil {
 		t.Fatalf("boundary value 5 must be accepted: %v", err)
+	}
+}
+
+// v1.137.1: a SOFT bound may be exceeded deliberately via limits_override; a LAW bound
+// may not. Same value 9000 as TestLoad_NumericBounds/routing.timeout_seconds, which is
+// REFUSED without the override - the differential is the instrument.
+// Each case writes its OWN yaml with an absolute logging.file (G2.2).
+func TestLoad_LimitsOverride(t *testing.T) {
+	cases := []struct {
+		name    string
+		extra   string
+		line    string
+		wantErr string
+	}{
+		{
+			name: "soft_exceeded_with_override_loads",
+			extra: `limits_override:
+  routing.timeout_seconds: 9000
+`,
+			line:    "timeout_seconds: 9000",
+			wantErr: "",
+		},
+		{
+			name: "law_bound_ignores_override",
+			extra: `limits_override:
+  routing.max_requests_retries: 50
+`,
+			line:    "max_requests_retries: 50",
+			wantErr: `routing.max_requests_retries: got 50 (allowed 0-5, fixed by G1.2)`,
+		},
+		{
+			name: "override_names_unknown_field",
+			extra: `limits_override:
+  ghost.field: 9
+`,
+			line:    "timeout_seconds: 60",
+			wantErr: `limits_override names unknown field "ghost.field"`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d := t.TempDir()
+			y := fmt.Sprintf(`routing:
+  fallback_chain:
+    - omniroute
+budget:
+  daily_limit_usd: 1
+logging:
+  file: %q
+paths:
+  memory_dir: %q
+  outputs_dir: %q
+  logs_dir: %q
+  cache_dir: %q
+`, filepath.Join(d, "ai_loop.log"), d, d, d, d)
+			y = tc.extra + strings.Replace(y, "routing:\n", "routing:\n  "+tc.line+"\n", 1)
+			cfg, err := Load(context.Background(), writeSettingsFile(t, y))
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("override should let the soft bound pass: %v", err)
+				}
+				w := cfg.LimitWarnings()
+				if len(w) != 1 {
+					t.Fatalf("LimitWarnings() = %d entries, want 1: %v", len(w), w)
+				}
+				if !strings.Contains(w[0], "routing.timeout_seconds = 9000 exceeds the recommended 1-180") {
+					t.Fatalf("warning %q does not name field, value and range", w[0])
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("expected rejection containing %q", tc.wantErr)
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("error %q missing %q", err, tc.wantErr)
+			}
+		})
 	}
 }
 

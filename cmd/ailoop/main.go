@@ -64,6 +64,11 @@ func run() error {
 	}()
 
 	app := &App{Config: cfg, Logger: logger}
+	// v1.137.1: an override is never silent (G5.1). The logger only exists after
+	// config.Load, so the warnings are collected there and emitted here.
+	for _, w := range cfg.LimitWarnings() {
+		log.Warn().Str("detail", w).Msg("limits_override accepted a value above the recommended bound")
+	}
 	log.Info().
 		Str("version", Version).
 		Str("environment", cfg.App.Environment).
