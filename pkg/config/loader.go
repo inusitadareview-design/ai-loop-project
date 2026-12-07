@@ -61,6 +61,8 @@ type Config struct {
 	secrets map[string]string
 	// v1.137.1: values accepted above a SOFT bound via limits_override.
 	limitWarnings []string
+	// v1.137.3: overrides that had no effect because the value was already in range.
+	limitNotices []string
 }
 
 type Alerts struct {
@@ -480,7 +482,7 @@ func buildConfig(fc fileConfig) (*Config, error) {
 		"pipeline.dead_loop_failures":        pip.DeadLoopFailures,
 		"server.port":                        srv.Port,
 	}
-	warnings, err := validateNumericBounds(numericBounds, numeric, fc.LimitsOverride)
+	warnings, notices, err := validateNumericBounds(numericBounds, numeric, fc.LimitsOverride)
 	if err != nil {
 		return nil, err
 	}
@@ -491,39 +493,47 @@ func buildConfig(fc fileConfig) (*Config, error) {
 		Webhooks:      wh,
 		Alerts:        alerts,
 		limitWarnings: warnings,
+		limitNotices:  notices,
 	}, nil
 }
 
 // validateNumericBounds is the single table-driven pass. A bound declared for a
 // field absent from values fails LOUDLY instead of silently skipping (G5.1).
 // Extracted so a test can drive the mismatch directly.
-func validateNumericBounds(bounds map[string]numericBound, values map[string]int, overrides map[string]int) ([]string, error) {
-	for field := range overrides {
-		if _, ok := bounds[field]; !ok {
-			return nil, fmt.Errorf("limits_override names unknown field %q", field)
+func validateNumericBounds(bounds map[string]numericBound, values map[string]int, overrides map[string]int) ([]string, []string, error) {
+	var notices []string
+	for field, declared := range overrides {
+		b, ok := bounds[field]
+		if !ok {
+			return nil, nil, fmt.Errorf("limits_override names unknown field %q", field)
+		}
+		// v1.137.3: an override whose value is already inside the range does nothing.
+		// Say so, or a stale authorisation stays invisible at boot (G5.1).
+		if v, has := values[field]; has && v >= b.min && v <= b.max {
+			notices = append(notices, fmt.Sprintf("%s: limits_override declares %d but the value %d is already within the recommended %d-%d; no effect", field, declared, v, b.min, b.max))
 		}
 	}
 	var warnings []string
 	for field, b := range bounds {
 		v, ok := values[field]
 		if !ok {
-			return nil, fmt.Errorf("bound declared for unknown field %q", field)
+			return nil, nil, fmt.Errorf("bound declared for unknown field %q", field)
 		}
 		if v < b.min || v > b.max {
 			if b.law != "" {
-				return nil, fmt.Errorf("invalid value for %s: got %d (allowed %d-%d, fixed by %s)", field, v, b.min, b.max, b.law)
+				return nil, nil, fmt.Errorf("invalid value for %s: got %d (allowed %d-%d, fixed by %s)", field, v, b.min, b.max, b.law)
 			}
 			if declared, ok := overrides[field]; ok {
 				if declared != v {
-					return nil, fmt.Errorf("limits_override for %s declares %d but the value is %d; they must match", field, declared, v)
+					return nil, nil, fmt.Errorf("limits_override for %s declares %d but the value is %d; they must match", field, declared, v)
 				}
 				warnings = append(warnings, fmt.Sprintf("%s = %d is outside the recommended %d-%d; accepted via limits_override", field, v, b.min, b.max))
 				continue
 			}
-			return nil, fmt.Errorf("invalid value for %s: got %d (allowed %d-%d)", field, v, b.min, b.max)
+			return nil, nil, fmt.Errorf("invalid value for %s: got %d (allowed %d-%d)", field, v, b.min, b.max)
 		}
 	}
-	return warnings, nil
+	return warnings, notices, nil
 }
 
 func strVal(p *string, def string) string {
@@ -639,6 +649,13 @@ func (c *Config) Secrets() map[string]string {
 func (c *Config) LimitWarnings() []string {
 	out := make([]string, len(c.limitWarnings))
 	copy(out, c.limitWarnings)
+	return out
+}
+
+// LimitNotices reports overrides that had no effect. Defensive copy.
+func (c *Config) LimitNotices() []string {
+	out := make([]string, len(c.limitNotices))
+	copy(out, c.limitNotices)
 	return out
 }
 

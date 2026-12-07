@@ -67,7 +67,11 @@ func run() error {
 	// v1.137.1: an override is never silent (G5.1). The logger only exists after
 	// config.Load, so the warnings are collected there and emitted here.
 	for _, w := range cfg.LimitWarnings() {
-		log.Warn().Str("detail", w).Msg("limits_override accepted a value above the recommended bound")
+		log.Warn().Str("detail", w).Msg("limits_override accepted a value outside the recommended bound")
+	}
+	// v1.137.3: an override with no effect is information, not an exception.
+	for _, n := range cfg.LimitNotices() {
+		log.Info().Str("detail", n).Msg("limits_override has no effect")
 	}
 	log.Info().
 		Str("version", Version).

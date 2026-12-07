@@ -469,14 +469,14 @@ paths:
 // accepted boundary value so the instrument is not rejection-only.
 func TestValidateNumericBounds_UnknownField(t *testing.T) {
 	bounds := map[string]numericBound{"ghost.field": {1, 5, ""}}
-	_, err := validateNumericBounds(bounds, map[string]int{"other.field": 3}, nil)
+	_, _, err := validateNumericBounds(bounds, map[string]int{"other.field": 3}, nil)
 	if err == nil {
 		t.Fatal("expected a loud error for a bound with no matching value")
 	}
 	if !strings.Contains(err.Error(), `bound declared for unknown field "ghost.field"`) {
 		t.Fatalf("error %q does not name the orphan bound", err)
 	}
-	if _, err := validateNumericBounds(map[string]numericBound{"a.b": {1, 5, ""}},
+	if _, _, err := validateNumericBounds(map[string]numericBound{"a.b": {1, 5, ""}},
 		map[string]int{"a.b": 5}, nil); err != nil {
 		t.Fatalf("boundary value 5 must be accepted: %v", err)
 	}
@@ -488,11 +488,12 @@ func TestValidateNumericBounds_UnknownField(t *testing.T) {
 // Each case writes its OWN yaml with an absolute logging.file (G2.2).
 func TestLoad_LimitsOverride(t *testing.T) {
 	cases := []struct {
-		name     string
-		extra    string
-		line     string
-		wantErr  string
-		wantWarn string
+		name       string
+		extra      string
+		line       string
+		wantErr    string
+		wantWarn   string
+		wantNotice string
 	}{
 		{
 			name: "soft_exceeded_with_override_loads",
@@ -501,7 +502,7 @@ func TestLoad_LimitsOverride(t *testing.T) {
 `,
 			line:     "timeout_seconds: 9000",
 			wantErr:  "",
-			wantWarn: "routing.timeout_seconds = 9000 is outside the recommended 1-180",
+			wantWarn: "routing.timeout_seconds = 9000 is outside the recommended 1-180; accepted via limits_override",
 		},
 		{
 			name: "override_value_diverges_refused",
@@ -519,6 +520,15 @@ func TestLoad_LimitsOverride(t *testing.T) {
 			line:     "timeout_seconds: 0",
 			wantErr:  "",
 			wantWarn: "routing.timeout_seconds = 0 is outside the recommended 1-180",
+		},
+		{
+			name: "unused_override_reports_no_effect",
+			extra: `limits_override:
+  routing.timeout_seconds: 9000
+`,
+			line:       "timeout_seconds: 60",
+			wantErr:    "",
+			wantNotice: "routing.timeout_seconds: limits_override declares 9000 but the value 60 is already within the recommended 1-180; no effect",
 		},
 		{
 			name: "law_bound_ignores_override",
@@ -560,6 +570,22 @@ paths:
 					t.Fatalf("override should let the soft bound pass: %v", err)
 				}
 				w := cfg.LimitWarnings()
+				n := cfg.LimitNotices()
+				if tc.wantNotice != "" {
+					if len(w) != 0 {
+						t.Fatalf("LimitWarnings() = %v, want none", w)
+					}
+					if len(n) != 1 {
+						t.Fatalf("LimitNotices() = %d entries, want 1: %v", len(n), n)
+					}
+					if !strings.Contains(n[0], tc.wantNotice) {
+						t.Fatalf("notice %q missing %q", n[0], tc.wantNotice)
+					}
+					return
+				}
+				if len(n) != 0 {
+					t.Fatalf("LimitNotices() = %v, want none", n)
+				}
 				if len(w) != 1 {
 					t.Fatalf("LimitWarnings() = %d entries, want 1: %v", len(w), w)
 				}
