@@ -34,117 +34,31 @@ import (
 // Prevents path traversal attacks (G2.2).
 var pipelineNameRegex = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 
-// pipelineCreateRequest is the JSON body for POST /api/v1/pipelines.
-type pipelineCreateRequest struct {
-	Name        string          `json:"name"`
-	Description string          `json:"description"`
-	Schedule    scheduleRequest `json:"schedule"`
-	Model       modelRequest    `json:"model"`
-	Stages      []stageRequest  `json:"stages"`
-	Limits      limitsRequest   `json:"limits"`
-	Cache       cacheRequest    `json:"cache"`
-}
-
-type scheduleRequest struct {
-	Enabled bool   `json:"enabled"`
-	Cron    string `json:"cron"`
-}
-
-type modelRequest struct {
-	Preferred   string   `json:"preferred"`
-	Fallbacks   []string `json:"fallbacks"`
-	MaxTokens   int      `json:"max_tokens"`
-	Temperature float64  `json:"temperature"`
-}
-
-type stageRequest struct {
-	ID          string   `json:"id"`
-	Action      string   `json:"action"`
-	DependsOn   []string `json:"depends_on"`
-	PromptFile  string   `json:"prompt_file"`
-	InputKeys   []string `json:"input_keys"`
-	OutputKey   string   `json:"output_key"`
-	Criteria    []string `json:"criteria"`
-	EndpointEnv string   `json:"endpoint_env"`
-}
-
-type limitsRequest struct {
-	RequireReview      bool    `json:"require_review"`
-	MaxCostPerRunUSD   float64 `json:"max_cost_per_run_usd"`
-	MaxRetriesPerStage int     `json:"max_retries_per_stage"`
-	DeadLoopFailures   int     `json:"dead_loop_failures"`
-}
-
-type cacheRequest struct {
-	Enabled    bool `json:"enabled"`
-	TTLMinutes int  `json:"ttl_minutes"`
-}
-
 // createPipeline creates a new pipeline YAML file from JSON request body.
 // Validates name format (G2.2), checks for duplicates, and writes to disk.
 func (h *handlers) createPipeline(w http.ResponseWriter, r *http.Request) {
-	var req pipelineCreateRequest
+	p := &engine.Pipeline{}
 
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(r.Body).Decode(p); err != nil {
 		writeError(w, http.StatusBadRequest,
 			fmt.Errorf("api: invalid JSON: %w", err))
 		return
 	}
 
 	// G2.2: validate pipeline name format (prevent path traversal).
-	if !pipelineNameRegex.MatchString(req.Name) {
+	if !pipelineNameRegex.MatchString(p.Name) {
 		writeError(w, http.StatusBadRequest,
 			fmt.Errorf("api: invalid pipeline name %q (must match %s)",
-				req.Name, pipelineNameRegex.String()))
+				p.Name, pipelineNameRegex.String()))
 		return
 	}
 
 	// Check if pipeline already exists.
-	path := filepath.Join(h.cfg.Paths.PipelinesDir, req.Name+".yaml")
+	path := filepath.Join(h.cfg.Paths.PipelinesDir, p.Name+".yaml")
 	if _, err := os.Stat(path); err == nil {
 		writeError(w, http.StatusConflict,
-			fmt.Errorf("api: pipeline %q already exists", req.Name))
+			fmt.Errorf("api: pipeline %q already exists", p.Name))
 		return
-	}
-
-	// Convert request to engine.Pipeline struct.
-	p := &engine.Pipeline{
-		Name:        req.Name,
-		Description: req.Description,
-		Schedule: engine.Schedule{
-			Enabled: req.Schedule.Enabled,
-			Cron:    req.Schedule.Cron,
-		},
-		Model: engine.Model{
-			Preferred:   req.Model.Preferred,
-			Fallbacks:   req.Model.Fallbacks,
-			MaxTokens:   req.Model.MaxTokens,
-			Temperature: req.Model.Temperature,
-		},
-		Limits: engine.Limits{
-			RequireReview:      req.Limits.RequireReview,
-			MaxCostPerRunUSD:   req.Limits.MaxCostPerRunUSD,
-			MaxRetriesPerStage: req.Limits.MaxRetriesPerStage,
-			DeadLoopFailures:   req.Limits.DeadLoopFailures,
-		},
-		Cache: engine.Cache{
-			Enabled:    req.Cache.Enabled,
-			TTLMinutes: req.Cache.TTLMinutes,
-		},
-	}
-
-	// Convert stages.
-	for _, s := range req.Stages {
-		p.Stages = append(p.Stages, engine.Stage{
-			ID:          s.ID,
-			Action:      s.Action,
-			DependsOn:   s.DependsOn,
-			PromptFile:  s.PromptFile,
-			InputKeys:   s.InputKeys,
-			OutputKey:   s.OutputKey,
-			Criteria:    s.Criteria,
-			EndpointEnv: s.EndpointEnv,
-		})
 	}
 
 	// Validate pipeline structure.
@@ -177,7 +91,7 @@ func (h *handlers) createPipeline(w http.ResponseWriter, r *http.Request) {
 
 	// I2: log creation.
 	log.Info().
-		Str("pipeline", req.Name).
+		Str("pipeline", p.Name).
 		Str("path", path).
 		Msg("api: pipeline created")
 
@@ -213,54 +127,15 @@ func (h *handlers) updatePipeline(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var req pipelineCreateRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	p := &engine.Pipeline{}
+	if err := json.NewDecoder(r.Body).Decode(p); err != nil {
 		writeError(w, http.StatusBadRequest,
 			fmt.Errorf("api: invalid JSON: %w", err))
 		return
 	}
 
 	// Ensure request name matches URL param.
-	req.Name = name
-
-	// Convert request to engine.Pipeline struct (same logic as createPipeline).
-	p := &engine.Pipeline{
-		Name:        req.Name,
-		Description: req.Description,
-		Schedule: engine.Schedule{
-			Enabled: req.Schedule.Enabled,
-			Cron:    req.Schedule.Cron,
-		},
-		Model: engine.Model{
-			Preferred:   req.Model.Preferred,
-			Fallbacks:   req.Model.Fallbacks,
-			MaxTokens:   req.Model.MaxTokens,
-			Temperature: req.Model.Temperature,
-		},
-		Limits: engine.Limits{
-			RequireReview:      req.Limits.RequireReview,
-			MaxCostPerRunUSD:   req.Limits.MaxCostPerRunUSD,
-			MaxRetriesPerStage: req.Limits.MaxRetriesPerStage,
-			DeadLoopFailures:   req.Limits.DeadLoopFailures,
-		},
-		Cache: engine.Cache{
-			Enabled:    req.Cache.Enabled,
-			TTLMinutes: req.Cache.TTLMinutes,
-		},
-	}
-
-	for _, s := range req.Stages {
-		p.Stages = append(p.Stages, engine.Stage{
-			ID:          s.ID,
-			Action:      s.Action,
-			DependsOn:   s.DependsOn,
-			PromptFile:  s.PromptFile,
-			InputKeys:   s.InputKeys,
-			OutputKey:   s.OutputKey,
-			Criteria:    s.Criteria,
-			EndpointEnv: s.EndpointEnv,
-		})
-	}
+	p.Name = name
 
 	if err := p.Validate(); err != nil {
 		writeError(w, http.StatusBadRequest,

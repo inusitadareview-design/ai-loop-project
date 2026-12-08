@@ -500,6 +500,77 @@ func TestResetPipelineFailures_RejectsInvalidName(t *testing.T) {
 	}
 }
 
+// v1.138.2: a write must preserve what the caller sent. The editor passes the
+// GET object wholesale (PipelineEditor.tsx:185 -> useAPI.ts:106, no filtering),
+// so the loss is entirely in the handler rebuild. Every symbol here pre-exists,
+// so this compiles against pre-change production and yields a GENUINE RED.
+func TestPipelineWrite_PreservesStageConfig(t *testing.T) {
+	const body = `{"name":"cfg_probe","stages":[{"id":"fetch","action":"web_fetch","output_key":"news",` +
+		`"config":{"urls":["https://a.example/feed","https://b.example/feed"],"max_items":6}}],` +
+		`"memory":{"enabled":true,"store_outputs":true,"compress_after_runs":7},` +
+		`"cache":{"enabled":true,"ttl_minutes":60,"dir":"data/cache","max_entries":200,"max_bytes":52428800}}`
+	const bare = `{"name":"cfg_probe","stages":[{"id":"fetch","action":"web_fetch","output_key":"news"}]}`
+	cases := []struct {
+		name       string
+		method     string
+		path       string
+		payload    string
+		wantCfg    bool
+		seed       bool
+		wantStatus int
+	}{
+		{"put_preserves_config", "PUT", "/api/v1/pipelines/cfg_probe", body, true, true, http.StatusOK},
+		{"post_preserves_config", "POST", "/api/v1/pipelines", body, true, false, http.StatusCreated},
+		{"absent_config_stays_absent", "PUT", "/api/v1/pipelines/cfg_probe", bare, false, true, http.StatusOK},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newTestEnv(t)
+			p := filepath.Join(e.cfg.Paths.PipelinesDir, "cfg_probe.yaml")
+			if tc.seed {
+				if err := os.WriteFile(p, []byte("name: cfg_probe\nstages:\n  - id: fetch\n    action: web_fetch\n    output_key: news\n"), 0o600); err != nil {
+					t.Fatalf("seed: %v", err)
+				}
+			}
+			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.payload))
+			req.Header.Set("Content-Type", "application/json")
+			withLoopbackOrigin(req)
+			rec := httptest.NewRecorder()
+			e.server.Router().ServeHTTP(rec, req)
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("write status = %d, want %d body=%s", rec.Code, tc.wantStatus, rec.Body.String())
+			}
+			got, err := engine.LoadPipeline(context.Background(), p)
+			if err != nil {
+				t.Fatalf("re-read through the production loader: %v", err)
+			}
+			cfg := got.Stages[0].Config
+			if !tc.wantCfg {
+				if len(cfg) != 0 {
+					t.Fatalf("config invented where the caller sent none: %v", cfg)
+				}
+				return
+			}
+			if cfg == nil {
+				t.Fatal("stage config LOST: the caller sent urls and max_items, the file has none")
+			}
+			urls, ok := cfg["urls"].([]interface{})
+			if !ok || len(urls) != 2 {
+				t.Fatalf("urls = %v (%T), want 2 entries", cfg["urls"], cfg["urls"])
+			}
+			if cfg["max_items"] == nil {
+				t.Fatal("max_items LOST from the stage config")
+			}
+			if got.Memory.CompressAfterRuns != 7 {
+				t.Fatalf("memory.compress_after_runs = %d, want 7", got.Memory.CompressAfterRuns)
+			}
+			if got.Cache.MaxEntries != 200 || got.Cache.MaxBytes != 52428800 || got.Cache.Dir != "data/cache" {
+				t.Fatalf("cache lost: entries=%d bytes=%d dir=%q", got.Cache.MaxEntries, got.Cache.MaxBytes, got.Cache.Dir)
+			}
+		})
+	}
+}
+
 func TestPipelineWrites_AreOwnerOnly(t *testing.T) {
 	e := newTestEnv(t)
 	p := filepath.Join(e.cfg.Paths.PipelinesDir, "news_blog.yaml")
