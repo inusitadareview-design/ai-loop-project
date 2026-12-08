@@ -1,11 +1,15 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/rs/zerolog"
+	"github.com/rs/zerolog/log"
 )
 
 // writeTestPipeline creates a temporary YAML file for testing.
@@ -119,18 +123,114 @@ func TestLoadPipeline_NumericBounds(t *testing.T) {
 	}
 }
 
+// v1.138.1: the pipeline YAML gets the SAME valve settings.yaml has. Every symbol
+// referenced here pre-exists (LoadPipeline, writeTestPipeline, log.Logger), so this
+// test compiles against pre-change production and yields a GENUINE RED.
+// captureEngineLog swaps the package-global zerolog logger and RESTORES it: RULES
+// records that mutating log.Logger without restoring leaked state across tests.
+// No engine helper existed; observability.newLoggerForTest is unexported.
+func captureEngineLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	prev := log.Logger
+	log.Logger = zerolog.New(&buf)
+	t.Cleanup(func() { log.Logger = prev })
+	return &buf
+}
+
+func TestLoadPipeline_LimitsOverride(t *testing.T) {
+	cases := []struct {
+		name       string
+		extra      string
+		line       string
+		wantErr    string
+		wantWarn   string
+		wantNotice string
+	}{
+		{
+			name:     "exceeded_with_override_loads",
+			extra:    "limits_override:\n  cache.ttl_minutes: 20160\n",
+			line:     "ttl_minutes: 20160",
+			wantWarn: "cache.ttl_minutes = 20160 is outside the recommended 0-10080; accepted via limits_override",
+		},
+		{
+			name:    "no_override_same_value_refused",
+			line:    "ttl_minutes: 20160",
+			wantErr: "cache.ttl_minutes: got 20160 (allowed 0-10080)",
+		},
+		{
+			name:    "override_value_diverges_refused",
+			extra:   "limits_override:\n  cache.ttl_minutes: 9000\n",
+			line:    "ttl_minutes: 20160",
+			wantErr: "limits_override for cache.ttl_minutes declares 9000 but the value is 20160; they must match",
+		},
+		{
+			name:    "override_names_unknown_field",
+			extra:   "limits_override:\n  ghost.field: 5\n",
+			line:    "ttl_minutes: 60",
+			wantErr: `limits_override names unknown field "ghost.field"`,
+		},
+		{
+			name:       "unused_override_reports_no_effect",
+			extra:      "limits_override:\n  cache.ttl_minutes: 9000\n",
+			line:       "ttl_minutes: 60",
+			wantNotice: "cache.ttl_minutes: limits_override declares 9000 but the value 60 is already within the recommended 0-10080; no effect",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			buf := captureEngineLog(t)
+			y := "name: bound_probe\nstages:\n  - id: s1\n    action: generate\n    output_key: out\n" +
+				"cache:\n  " + tc.line + "\n"
+			if tc.extra != "" {
+				y = tc.extra + y
+			}
+			_, err := LoadPipeline(context.Background(), writeTestPipeline(t, y))
+			if tc.wantErr != "" {
+				if err == nil {
+					t.Fatalf("expected rejection containing %q", tc.wantErr)
+				}
+				if !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("error %q missing %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("override should let the bound pass: %v", err)
+			}
+			out := buf.String()
+			if tc.wantWarn != "" {
+				if !strings.Contains(out, tc.wantWarn) {
+					t.Fatalf("emitted log missing warning %q; got %s", tc.wantWarn, out)
+				}
+				if strings.Contains(out, "has no effect") {
+					t.Fatalf("an accepted exception must not also report no effect: %s", out)
+				}
+			}
+			if tc.wantNotice != "" {
+				if !strings.Contains(out, tc.wantNotice) {
+					t.Fatalf("emitted log missing notice %q; got %s", tc.wantNotice, out)
+				}
+				if strings.Contains(out, "accepted a value outside") {
+					t.Fatalf("a no-effect override must not report an accepted exception: %s", out)
+				}
+			}
+		})
+	}
+}
+
 // The orphan guard is production code, so it needs a test that can drive it directly.
 func TestValidatePipelineBounds_UnknownField(t *testing.T) {
 	bounds := map[string]pipelineBound{"ghost.field": {0, 5}}
-	err := validatePipelineBounds("probe", bounds, map[string]int64{"other.field": 3})
+	_, _, err := validatePipelineBounds("probe", bounds, map[string]int64{"other.field": 3}, nil)
 	if err == nil {
 		t.Fatal("expected a loud error for a bound with no matching value")
 	}
 	if !strings.Contains(err.Error(), `bound declared for unknown field "ghost.field"`) {
 		t.Fatalf("error %q does not name the orphan bound", err)
 	}
-	if err := validatePipelineBounds("probe", map[string]pipelineBound{"a.b": {0, 5}},
-		map[string]int64{"a.b": 5}); err != nil {
+	if _, _, err := validatePipelineBounds("probe", map[string]pipelineBound{"a.b": {0, 5}},
+		map[string]int64{"a.b": 5}, nil); err != nil {
 		t.Fatalf("boundary value 5 must be accepted: %v", err)
 	}
 }

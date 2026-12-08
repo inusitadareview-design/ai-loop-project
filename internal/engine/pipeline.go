@@ -12,11 +12,10 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/rs/zerolog/log"
 	"gopkg.in/yaml.v3"
 )
 
-// Pipeline represents a named workflow loaded from YAML.
-// It is immutable after loading — treat as read-only.
 // Pipeline represents a named workflow loaded from YAML.
 // It is immutable after loading — treat as read-only.
 type Pipeline struct {
@@ -28,6 +27,9 @@ type Pipeline struct {
 	Limits      Limits   `yaml:"limits" json:"limits"`
 	Cache       Cache    `yaml:"cache" json:"cache"`
 	Memory      Memory   `yaml:"memory" json:"memory"`
+	// v1.138.1: the same valve settings.yaml has. omitempty keeps the API response
+	// byte-identical when absent (G6.1); both tag sets per RULES -> Serialization.
+	LimitsOverride map[string]int64 `yaml:"limits_override,omitempty" json:"limits_override,omitempty"`
 }
 
 // Schedule defines when the pipeline should be triggered by the scheduler.
@@ -150,8 +152,17 @@ func (p *Pipeline) Validate() error {
 		"cache.max_bytes":              p.Cache.MaxBytes,
 		"memory.compress_after_runs":   int64(p.Memory.CompressAfterRuns),
 	}
-	if err := validatePipelineBounds(p.Name, pipelineNumericBounds, numeric); err != nil {
+	warnings, notices, err := validatePipelineBounds(p.Name, pipelineNumericBounds, numeric, p.LimitsOverride)
+	if err != nil {
 		return err
+	}
+	// The engine already logs through the package-global zerolog logger (loop.go, git_publish.go),
+	// so ONE emission here covers all six LoadPipeline callers with no signature change.
+	for _, w := range warnings {
+		log.Warn().Str("pipeline", p.Name).Str("detail", w).Msg("limits_override accepted a value outside the recommended bound")
+	}
+	for _, n := range notices {
+		log.Info().Str("pipeline", p.Name).Str("detail", n).Msg("limits_override has no effect")
 	}
 
 	return nil
@@ -174,17 +185,35 @@ var pipelineNumericBounds = map[string]pipelineBound{
 
 // validatePipelineBounds fails LOUDLY on a bound with no matching value (G5.1).
 // Extracted so a test can drive the orphan guard directly.
-func validatePipelineBounds(name string, bounds map[string]pipelineBound, values map[string]int64) error {
+func validatePipelineBounds(name string, bounds map[string]pipelineBound, values map[string]int64, overrides map[string]int64) ([]string, []string, error) {
+	var notices []string
+	for field, declared := range overrides {
+		b, ok := bounds[field]
+		if !ok {
+			return nil, nil, fmt.Errorf("pipeline %q: limits_override names unknown field %q", name, field)
+		}
+		if v, has := values[field]; has && v >= b.min && v <= b.max {
+			notices = append(notices, fmt.Sprintf("%s: limits_override declares %d but the value %d is already within the recommended %d-%d; no effect", field, declared, v, b.min, b.max))
+		}
+	}
+	var warnings []string
 	for field, b := range bounds {
 		v, ok := values[field]
 		if !ok {
-			return fmt.Errorf("pipeline %q: bound declared for unknown field %q", name, field)
+			return nil, nil, fmt.Errorf("pipeline %q: bound declared for unknown field %q", name, field)
 		}
 		if v < b.min || v > b.max {
-			return fmt.Errorf("pipeline %q: invalid value for %s: got %d (allowed %d-%d)", name, field, v, b.min, b.max)
+			if declared, ok := overrides[field]; ok {
+				if declared != v {
+					return nil, nil, fmt.Errorf("pipeline %q: limits_override for %s declares %d but the value is %d; they must match", name, field, declared, v)
+				}
+				warnings = append(warnings, fmt.Sprintf("%s = %d is outside the recommended %d-%d; accepted via limits_override", field, v, b.min, b.max))
+				continue
+			}
+			return nil, nil, fmt.Errorf("pipeline %q: invalid value for %s: got %d (allowed %d-%d)", name, field, v, b.min, b.max)
 		}
 	}
-	return nil
+	return warnings, notices, nil
 }
 
 // StageByID returns the stage with the given ID, or nil if not found.
