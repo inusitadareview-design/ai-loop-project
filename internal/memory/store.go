@@ -37,6 +37,12 @@ import (
 	"github.com/rs/zerolog/log"
 )
 
+// syncFile is the durability seam. Production always uses (*os.File).Sync;
+// a test swaps it and RESTORES it via t.Cleanup to prove a sync failure is
+// reported rather than swallowed (G5.1). The primary instrument for I5 is a
+// syscall trace of the running test binary, not this seam.
+var syncFile = (*os.File).Sync
+
 // Event is a single append-only record in a pipeline's memory log.
 // Fields are exported so they round-trip through JSON cleanly.
 type Event struct {
@@ -152,6 +158,13 @@ func (s *Store) Append(ctx context.Context, pipelineID string, ev Event) error {
 
 	if _, err := f.Write(line); err != nil {
 		return fmt.Errorf("memory: write to %q: %w", path, err)
+	}
+
+	// I5: a Write only reaches the page cache. Without a sync the append is
+	// not durable, so G4.2 ("every loop iteration ends with persisted state")
+	// would hold for the cache and not for the disk.
+	if err := syncFile(f); err != nil {
+		return fmt.Errorf("memory: sync %q: %w", path, err)
 	}
 
 	log.Debug().

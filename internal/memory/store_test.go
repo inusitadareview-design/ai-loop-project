@@ -94,6 +94,81 @@ func TestAppend_WritesJSONLines(t *testing.T) {
 	}
 }
 
+// v1.139.0 (I5): the sync failure must be REPORTED, not swallowed (G5.1).
+// The seam is swapped and RESTORED via t.Cleanup — the package has zero
+// t.Parallel(), measured, so a package-level swap cannot race a sibling test.
+func TestAppend_SyncFailureIsReported(t *testing.T) {
+	cases := []struct {
+		name    string
+		fail    bool
+		wantErr string
+	}{
+		{"sync_failure_is_reported", true, "memory: sync"},
+		{"sync_success_appends", false, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTestStore(t)
+			sentinel := errors.New("probe sync failure")
+			prev := syncFile
+			t.Cleanup(func() { syncFile = prev })
+			if tc.fail {
+				syncFile = func(*os.File) error { return sentinel }
+			} else {
+				syncFile = func(f *os.File) error { return f.Sync() }
+			}
+			err := s.Append(context.Background(), "news_blog", mkEvent("s1", "news_blog", "stage_output"))
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("a successful sync must not fail the append: %v", err)
+				}
+				evs, rerr := s.ReadAll(context.Background(), "news_blog")
+				if rerr != nil || len(evs) != 1 {
+					t.Fatalf("event not persisted: err=%v n=%d", rerr, len(evs))
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("sync failure was SWALLOWED: Append returned nil")
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("error %q missing %q", err, tc.wantErr)
+			}
+			if !strings.Contains(err.Error(), "probe sync failure") {
+				t.Fatalf("error %q does not name the underlying cause", err)
+			}
+			if !errors.Is(err, sentinel) {
+				t.Fatalf("error %q does not WRAP the cause with %%w", err)
+			}
+		})
+	}
+}
+
+// The law names MULTI-KB outputs specifically. This is a regression control:
+// it is green on both sides by design, and pins that a large event round-trips
+// intact through the production loader rather than being cut.
+func TestAppend_LargeEventRoundTrips(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	big := strings.Repeat("x", 64*1024)
+	ev := mkEvent("big", "news_blog", "stage_output")
+	ev.Data = map[string]interface{}{"payload": big}
+	if err := s.Append(ctx, "news_blog", ev); err != nil {
+		t.Fatalf("Append: %v", err)
+	}
+	evs, err := s.ReadAll(ctx, "news_blog")
+	if err != nil {
+		t.Fatalf("ReadAll: %v", err)
+	}
+	if len(evs) != 1 {
+		t.Fatalf("got %d events, want 1 — a multi-KB append was cut", len(evs))
+	}
+	got, _ := evs[0].Data["payload"].(string)
+	if len(got) != len(big) {
+		t.Fatalf("payload len = %d, want %d", len(got), len(big))
+	}
+}
+
 func TestAppend_EmptyPipelineID(t *testing.T) {
 	s := newTestStore(t)
 	err := s.Append(context.Background(), "", mkEvent("e1", "", "x"))
