@@ -197,6 +197,9 @@ func (e *Engine) maybeCompressAsync(pipelineCtx context.Context, p *Pipeline) {
 
 	// Count events appended in this run (heuristic: use pipeline start event as marker).
 	// We use a detached context so compression continues even if the pipeline ctx is canceled.
+	// #nosec G118 -- the detached context is deliberate and documented above:
+	// compression must survive pipeline cancellation, and it is bounded by the
+	// 30s timeout on the next line, so it cannot outlive the request indefinitely.
 	go func() {
 		compressCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()

@@ -133,7 +133,11 @@ type Client struct {
 func NewClient(tracer *observability.Tracer) *Client {
 	return &Client{
 		tracer: tracer,
-		rand:   rand.New(rand.NewSource(time.Now().UnixNano())),
+		// #nosec G404 -- jitter for retry backoff, not cryptography (RULES -> Static
+		// analysis names this case). This waiver says NOTHING about goroutine safety:
+		// the seeded *rand.Rand is still unguarded, the race is registered in STATUS
+		// section 4, and max_concurrent_pipelines pinned to 1 only MASKS it.
+		rand: rand.New(rand.NewSource(time.Now().UnixNano())),
 		baseTransport: &http.Transport{
 			MaxIdleConns:        32,
 			MaxIdleConnsPerHost: 8,

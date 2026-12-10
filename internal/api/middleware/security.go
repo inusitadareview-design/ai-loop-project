@@ -17,6 +17,9 @@ import (
 
 // TokenEnvVar holds the bearer token required when the server binds beyond
 // loopback. Env-only by design: no settings field, no KnownFields migration.
+// #nosec G101 -- this constant holds the env var NAME, not a credential. The token
+// itself is read at run time by os.Getenv(TokenEnvVar) below and is never stored
+// in source; gosec matched the identifier substring "Token" (confidence LOW).
 const TokenEnvVar = "AILOOP_API_TOKEN"
 
 // Security returns a chi-compatible middleware enforcing D8:
