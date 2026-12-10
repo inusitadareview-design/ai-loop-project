@@ -50,6 +50,8 @@ func (h *handlers) listDrafts(w http.ResponseWriter, r *http.Request) {
 		}
 
 		path := filepath.Join(outputsDir, entry.Name())
+		// #nosec G304 -- path is Join(outputsDir, entry.Name()) from os.ReadDir
+		// above; the entry name comes from the filesystem, never the request.
 		data, err := os.ReadFile(path)
 		if err != nil {
 			log.Warn().Err(err).Str("path", path).Msg("api: failed to read draft file")
@@ -91,6 +93,10 @@ func (h *handlers) getDraft(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// #nosec G304 -- draftPath comes from findDraftByID (:312), which iterates
+	// os.ReadDir and returns Join(outputsDir, entry.Name()); the URL id yields
+	// only a timestamp substring for MATCHING, never a path segment. Claims
+	// NOTHING about match precision: strings.Contains is a substring match.
 	data, err := os.ReadFile(draftPath)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError,
@@ -135,6 +141,10 @@ func (h *handlers) approveDraft(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// #nosec G304 -- draftPath comes from findDraftByID (:312), which iterates
+	// os.ReadDir and returns Join(outputsDir, entry.Name()); the URL id yields
+	// only a timestamp substring for MATCHING, never a path segment. Claims
+	// NOTHING about match precision: strings.Contains is a substring match.
 	data, err := os.ReadFile(draftPath)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError,
@@ -255,6 +265,10 @@ func (h *handlers) rejectDraft(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// #nosec G304 -- draftPath comes from findDraftByID (:312), which iterates
+	// os.ReadDir and returns Join(outputsDir, entry.Name()); the URL id yields
+	// only a timestamp substring for MATCHING, never a path segment. Claims
+	// NOTHING about match precision: strings.Contains is a substring match.
 	data, err := os.ReadFile(draftPath)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError,
