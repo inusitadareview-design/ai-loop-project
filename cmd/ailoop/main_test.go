@@ -85,6 +85,7 @@ func TestStubSubcommands(t *testing.T) {
 	// They have their own dedicated tests in their respective packages.
 	implemented := map[string]bool{
 		"dashboard": true, // Sprint 7: real HTTP server via runDashboard()
+		"run":       true, // v1.140.0: real execution via RunNow
 	}
 
 	for _, sub := range root.Commands() {
@@ -103,6 +104,65 @@ func TestStubSubcommands(t *testing.T) {
 			}
 			if !strings.Contains(buf.String(), "not implemented yet") {
 				t.Errorf("subcommand %q output missing placeholder: %q", sub.Name(), buf.String())
+			}
+		})
+	}
+}
+
+// writeRunSettings reuses the package helper and ADDS pipelines_dir, which
+// writeMinimalSettings omits (measured): without it the loader falls back to
+// defaultPathPipelines and the test would read the repo's real pipelines.
+func writeRunSettings(t *testing.T) string {
+	t.Helper()
+	path := writeMinimalSettings(t)
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read settings: %v", err)
+	}
+	dir := filepath.Join(filepath.Dir(path), "pipelines")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatalf("mkdir pipelines: %v", err)
+	}
+	s := string(b)
+	if strings.Count(s, "\npaths:\n") != 1 {
+		t.Fatal("helper shape changed: expected exactly one paths: block")
+	}
+	s = strings.Replace(s, "\npaths:\n", "\npaths:\n  pipelines_dir: "+dir+"\n", 1)
+	if err := os.WriteFile(path, []byte(s), 0o600); err != nil {
+		t.Fatalf("write settings: %v", err)
+	}
+	return path
+}
+
+// v1.140.0 (P1/I6): `ailoop run` must execute a named pipeline instead of
+// printing a placeholder. Every case here fails BEFORE the runtime is built,
+// so no engine, scheduler or network is involved. The successful path is
+// proven against the running artifact, not here.
+func TestRunCmd_RefusesBeforeExecution(t *testing.T) {
+	cases := []struct {
+		name    string
+		args    []string
+		wantErr string
+	}{
+		{"missing_argument", []string{"ailoop", "run"}, "accepts 1 arg"},
+		{"invalid_name_dot", []string{"ailoop", "run", "bad.name"}, "invalid pipeline name"},
+		{"invalid_name_upper", []string{"ailoop", "run", "BadName"}, "invalid pipeline name"},
+		{"absent_pipeline", []string{"ailoop", "run", "absent_probe"}, "read pipeline"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeRunSettings(t)
+			t.Setenv("AILOOP_SETTINGS", path)
+			prevArgs := os.Args
+			os.Args = tc.args
+			defer func() { os.Args = prevArgs }()
+
+			err := run()
+			if err == nil {
+				t.Fatal("run() returned nil: the run subcommand is still a placeholder")
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("error %q missing %q", err, tc.wantErr)
 			}
 		})
 	}

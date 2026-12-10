@@ -13,6 +13,8 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"syscall"
 
 	"github.com/rs/zerolog/log"
@@ -131,8 +133,59 @@ func stub(use, short string) *cobra.Command {
 
 // --- Subcommand stubs (real implementations in later sprints) ---
 
+// cliPipelineNameRegex gates the name BEFORE it is joined into a path (G2.2).
+// Same pattern as internal/api/pipelines.go:35, which is unexported and cannot
+// be imported; the duplication is registered in STATUS §4 for unification.
+var cliPipelineNameRegex = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+
 func (a *App) newRunCmd() *cobra.Command {
-	return stub("run", "Execute a named pipeline once")
+	return &cobra.Command{
+		Use:   "run <pipeline>",
+		Short: "Execute a named pipeline once",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			name := args[0]
+			if !cliPipelineNameRegex.MatchString(name) {
+				return fmt.Errorf("run: invalid pipeline name %q", name)
+			}
+			ctx := cmd.Context()
+			path := filepath.Join(a.Config.Paths.PipelinesDir, name+".yaml")
+			p, err := engine.LoadPipeline(ctx, path)
+			if err != nil {
+				return fmt.Errorf("run %s: %w", name, err)
+			}
+			_, _, sched, err := a.buildRuntime()
+			if err != nil {
+				return err
+			}
+			// The scheduler owns the per-pipeline lock (G4.3) and the
+			// failure counter (G4.1); calling eng.Run directly would
+			// bypass both and race a dashboard-triggered run.
+			result, err := sched.RunNow(ctx, p)
+			if err != nil {
+				return fmt.Errorf("run %s: %w", name, err)
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "pipeline %s: %v\n", result.PipelineName, result.Status)
+			if result.Error != nil {
+				return fmt.Errorf("run %s: %w", name, result.Error)
+			}
+			for _, k := range sortedKeys(result.Outputs) {
+				fmt.Fprintf(cmd.OutOrStdout(), "  %s: %d bytes\n", k, len(result.Outputs[k]))
+			}
+			return nil
+		},
+	}
+}
+
+// sortedKeys keeps the CLI output deterministic: Go map iteration is random
+// and a consumer must not infer stage order from it (RULES -> Serialization).
+func sortedKeys(m map[string]string) []string {
+	ks := make([]string, 0, len(m))
+	for k := range m {
+		ks = append(ks, k)
+	}
+	sort.Strings(ks)
+	return ks
 }
 
 func (a *App) newDiscoverCmd() *cobra.Command {
@@ -180,7 +233,11 @@ Press Ctrl+C to stop gracefully.`,
 
 // runDashboard wires up the engine, scheduler, memory, and API server
 // and blocks until ctx is canceled.
-func (a *App) runDashboard(ctx context.Context) error {
+// buildRuntime assembles the engine, memory store and scheduler shared by the
+// dashboard and the CLI subcommands (P1: no duplicated wiring). It does NOT
+// start the scheduler and does NOT build the API server: sched.SetHub must
+// still run AFTER api.NewServer in runDashboard.
+func (a *App) buildRuntime() (*engine.Engine, *memory.Store, *scheduler.Scheduler, error) {
 	// Build tracer for X-Ray observability (I2).
 	tracer := observability.NewTracer(a.Logger)
 
@@ -205,14 +262,14 @@ func (a *App) runDashboard(ctx context.Context) error {
 	}
 	absOutputsDir, err := filepath.Abs(outputsDir)
 	if err != nil {
-		return fmt.Errorf("resolve outputs dir: %w", err)
+		return nil, nil, nil, fmt.Errorf("resolve outputs dir: %w", err)
 	}
 	eng.SetOutputsDir(absOutputsDir)
 
 	// Build memory store.
 	mem, err := memory.NewStore(a.Config.Paths.MemoryDir)
 	if err != nil {
-		return fmt.Errorf("init memory store: %w", err)
+		return nil, nil, nil, fmt.Errorf("init memory store: %w", err)
 	}
 
 	// Wire engine to memory store for event persistence (I5, G4.2).
@@ -221,7 +278,16 @@ func (a *App) runDashboard(ctx context.Context) error {
 	// Build scheduler.
 	sched, err := scheduler.New(eng, a.Config, a.Logger)
 	if err != nil {
-		return fmt.Errorf("init scheduler: %w", err)
+		return nil, nil, nil, fmt.Errorf("init scheduler: %w", err)
+	}
+
+	return eng, mem, sched, nil
+}
+
+func (a *App) runDashboard(ctx context.Context) error {
+	eng, mem, sched, err := a.buildRuntime()
+	if err != nil {
+		return err
 	}
 
 	// Build API server.
