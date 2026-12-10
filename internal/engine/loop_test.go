@@ -1136,6 +1136,60 @@ func TestRealHTTPPost_Success(t *testing.T) {
 	}
 }
 
+// v1.141.2 (G5.1/G104): the webhook response body is EVIDENCE, not control flow —
+// the switch decides on resp.StatusCode. A truncated body must therefore WARN and
+// still report the publish, mirroring realGenerate's warn+fallback at loop.go:620-628.
+// The truncation is forced at a REAL boundary: the handler hijacks the connection and
+// declares Content-Length: 100 while sending 5 bytes, so io.ReadAll returns
+// ErrUnexpectedEOF. MEASURED: resp.Body.Close() returns nil under all three truncation
+// modes, so the close-error contribution has NO unit instrument and is declared.
+func TestRealHTTPPost_TruncatedBodyWarns(t *testing.T) {
+	buf := captureEngineLog(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			t.Error("server cannot hijack")
+			return
+		}
+		conn, bw, err := hj.Hijack()
+		if err != nil {
+			t.Errorf("hijack: %v", err)
+			return
+		}
+		defer conn.Close()
+		_, _ = bw.WriteString("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nshort")
+		_ = bw.Flush()
+	}))
+	defer srv.Close()
+	t.Setenv("TEST_WEBHOOK_URL", srv.URL)
+
+	eng := NewEngine()
+	p := &Pipeline{
+		Name: "webhook_trunc",
+		Stages: []Stage{
+			{ID: "publish", Action: "http_post", EndpointEnv: "TEST_WEBHOOK_URL"},
+		},
+		Limits: Limits{RequireReview: false},
+	}
+
+	result, err := eng.realHTTPPost(context.Background(), p, p.Stages[0], map[string]string{
+		"content": "truncated body probe",
+	})
+	if err != nil {
+		t.Fatalf("realHTTPPost: %v", err)
+	}
+	// The outcome must NOT change: the body is evidence, the status decides.
+	if !strings.HasPrefix(result, "published:") {
+		t.Fatalf("result = %q, want prefix 'published:'", result)
+	}
+	// The observable is the EMITTED LOG EVENT counted, not a field the test set:
+	// cardinality, not presence, because a duplicate emission would accelerate
+	// G3.3 rotation and presence cannot tell 1 from 2.
+	if n := strings.Count(buf.String(), "webhook response body error"); n != 1 {
+		t.Fatalf("want exactly 1 body-error warn, got %d (0 = SWALLOWED, >1 = duplicate); log: %s", n, buf.String())
+	}
+}
+
 func TestRealHTTPPost_4xxFailsPermanently(t *testing.T) {
 	var calls int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

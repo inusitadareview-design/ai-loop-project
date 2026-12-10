@@ -2034,9 +2034,22 @@ func (e *Engine) realHTTPPost(
 			continue
 		}
 
-		// Read body and close.
-		respBody, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
+		// Read body and close. The body is EVIDENCE (truncate(...) into the event
+		// and the log) while the switch below decides on resp.StatusCode, so a
+		// partial body degrades the record and must WARN, not change the outcome
+		// (mirrors realGenerate's warn+fallback). The close error folds into the
+		// same value so there is ONE warn path: MEASURED, Close returns nil under
+		// three truncation modes, so its contribution has no unit instrument.
+		respBody, bodyErr := io.ReadAll(resp.Body)
+		if cerr := resp.Body.Close(); cerr != nil && bodyErr == nil {
+			bodyErr = cerr
+		}
+		if bodyErr != nil {
+			log.Warn().Err(bodyErr).
+				Str("pipeline", p.Name).
+				Str("stage", stage.ID).
+				Msg("engine: webhook response body error (partial body recorded)")
+		}
 
 		switch {
 		case resp.StatusCode >= 200 && resp.StatusCode < 300:
