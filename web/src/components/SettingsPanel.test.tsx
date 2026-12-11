@@ -29,7 +29,7 @@ describe('SettingsPanel — settings editor', () => {
   afterEach(() => { vi.unstubAllGlobals() })
 
   it('calls GET /api/v1/settings on mount and renders the 8 fields', async () => {
-    fetchMock.mockImplementation(async (url: string, options?: RequestInit) => {
+    fetchMock.mockImplementation(async (_url: string, options?: RequestInit) => {
       if (options?.method === 'PUT') return jsonResponse(200, { changed: [], restart_required: false, path: '' })
       return jsonResponse(200, SETTINGS_OK)
     })
@@ -62,7 +62,7 @@ describe('SettingsPanel — settings editor', () => {
   })
 
   it('sends PUT with all fields when Save is clicked', async () => {
-    fetchMock.mockImplementation(async (url: string, options?: RequestInit) => {
+    fetchMock.mockImplementation(async (_url: string, options?: RequestInit) => {
       if (options?.method === 'PUT') {
         return jsonResponse(200, { changed: ['budget.daily_limit_usd'], restart_required: true, path: 'data/settings.yaml' })
       }
