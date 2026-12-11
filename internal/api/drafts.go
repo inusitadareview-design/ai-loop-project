@@ -93,7 +93,7 @@ func (h *handlers) getDraft(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// #nosec G304 -- draftPath comes from findDraftByID (:312), which iterates
+	// #nosec G304 -- draftPath comes from findDraftByID, which iterates
 	// os.ReadDir and returns Join(outputsDir, entry.Name()); the URL id yields
 	// only a timestamp substring for MATCHING, never a path segment. Claims
 	// NOTHING about match precision: strings.Contains is a substring match.
@@ -141,7 +141,7 @@ func (h *handlers) approveDraft(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// #nosec G304 -- draftPath comes from findDraftByID (:312), which iterates
+	// #nosec G304 -- draftPath comes from findDraftByID, which iterates
 	// os.ReadDir and returns Join(outputsDir, entry.Name()); the URL id yields
 	// only a timestamp substring for MATCHING, never a path segment. Claims
 	// NOTHING about match precision: strings.Contains is a substring match.
@@ -265,7 +265,7 @@ func (h *handlers) rejectDraft(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// #nosec G304 -- draftPath comes from findDraftByID (:312), which iterates
+	// #nosec G304 -- draftPath comes from findDraftByID, which iterates
 	// os.ReadDir and returns Join(outputsDir, entry.Name()); the URL id yields
 	// only a timestamp substring for MATCHING, never a path segment. Claims
 	// NOTHING about match precision: strings.Contains is a substring match.
@@ -328,22 +328,24 @@ func (h *handlers) findDraftByID(id string) (string, error) {
 		return "", fmt.Errorf("api: draft ID is required")
 	}
 
-	// Extract timestamp from ID.
-	// Try hyphen first (new format), then dot (legacy format).
-	var timestamp string
-	if strings.Contains(id, "-") {
-		parts := strings.Split(id, "-")
-		timestamp = parts[len(parts)-1]
-	} else if strings.Contains(id, ".") {
-		parts := strings.Split(id, ".")
-		timestamp = parts[len(parts)-1]
-	} else {
+	// Derive the EXPECTED FILENAME and require exact equality with a real entry.
+	// engine.saveDraft writes ID "<pipeline>-<unixnano>" and filename
+	// "<pipeline>.<unixnano>.draft.json" from ONE timestamp; the legacy id uses
+	// '.' instead of '-'. The timestamp is the trailing DIGIT RUN, so a pipeline
+	// name containing '-' is never split in the wrong place. The path still comes
+	// from entry.Name(), never from the id.
+	end := len(id)
+	for end > 0 && id[end-1] >= '0' && id[end-1] <= '9' {
+		end--
+	}
+	timestamp := id[end:]
+	if timestamp == "" || end < 2 {
+		return "", fmt.Errorf("api: invalid draft ID format %q (want <pipeline>-<timestamp>)", id)
+	}
+	if sep := id[end-1]; sep != '-' && sep != '.' {
 		return "", fmt.Errorf("api: invalid draft ID format %q (no separator found)", id)
 	}
-
-	if timestamp == "" {
-		return "", fmt.Errorf("api: empty timestamp in draft ID %q", id)
-	}
+	expected := id[:end-1] + "." + timestamp + ".draft.json"
 
 	outputsDir := filepath.Join(filepath.Dir(h.cfg.Logging.File), "..", "outputs")
 	entries, err := os.ReadDir(outputsDir)
@@ -358,10 +360,11 @@ func (h *handlers) findDraftByID(id string) (string, error) {
 		if entry.IsDir() {
 			continue
 		}
-		// Match by timestamp substring (present in both ID and filename)
-		// AND the file is still a draft (not already approved/rejected/published).
-		if strings.Contains(entry.Name(), timestamp) &&
-			strings.HasSuffix(entry.Name(), ".draft.json") {
+		// EXACT equality, not a substring: the substring match returned the FIRST
+		// entry containing the timestamp, so approve/reject could act on the WRONG
+		// draft at the human gate (G3.2). Directory entries are unique, so exact
+		// equality makes the selection unambiguous by construction.
+		if entry.Name() == expected {
 			return filepath.Join(outputsDir, entry.Name()), nil
 		}
 	}
