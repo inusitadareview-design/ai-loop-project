@@ -33,9 +33,13 @@
               box-shadow var(--transition-base) var(--ease-out-expo);
 }
 .drafts-area-item[aria-current="true"] {
-  border-color: var(--color-border);
-  background-color: var(--color-bg-secondary);
-  box-shadow: var(--elevation-2);
+  border-color: color-mix(in srgb, var(--color-accent) 42%, var(--color-border));
+  background-color: color-mix(in srgb, var(--color-accent) 8%, var(--color-bg-secondary));
+  box-shadow: var(--elevation-3);
+}
+.drafts-area-item:hover:not([aria-current="true"]) {
+  border-color: color-mix(in srgb, var(--color-accent) 25%, var(--color-border));
+  background-color: color-mix(in srgb, var(--color-accent) 4%, var(--color-bg-secondary));
 }
 .drafts-area-item-meta { opacity: 0.7; font-size: var(--font-size-sm); }
 .drafts-area-title, .drafts-area-subtitle { margin: 0 0 var(--spacing-xs); }

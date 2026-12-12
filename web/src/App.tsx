@@ -4,6 +4,7 @@ import PipelineCard, { type PipelineSummary } from './components/PipelineCard'
 import MemoryViewer from './components/MemoryViewer'
 import { useWebSocket, getWsUrl, type WSEvent } from './hooks/useWebSocket'
 import DraftList from './components/DraftList'
+import DraftsArea from './components/DraftsArea'
 import DraftReview, { type Draft } from './components/DraftReview'
 import { ToastContainer, type ToastData } from './components/Toast'
 import { useAPI } from './hooks/useAPI'
@@ -270,7 +271,7 @@ function App() {
           )}
 
           {route === 'drafts' && (
-            <DraftList onOpenDraft={setReviewDraft} refreshSignal={draftRefresh} />
+            <DraftsArea refreshSignal={draftRefresh} />
           )}
 
           {route === 'schedule' && (
