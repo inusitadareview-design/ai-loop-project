@@ -103,7 +103,12 @@ export function useWebSocket({
     }
 
     ws.onclose = () => {
-      if (!unmountedRef.current) {
+      // Only the socket that is STILL the current one may reconnect. Under
+      // React.StrictMode the cleanup closes socket #1 and the next effect resets
+      // unmountedRef to false BEFORE #1's onclose fires, so the shared flag alone
+      // let a disposed socket schedule a second connection while the live one was
+      // never closed - two clients, every broadcast dispatched twice.
+      if (!unmountedRef.current && wsRef.current === ws) {
         setStatus('closed')
         // Auto-reconnect after delay.
         reconnectTimer.current = window.setTimeout(() => {
