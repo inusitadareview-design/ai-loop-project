@@ -1,0 +1,54 @@
+/* Token-only. Surface mirrors .draft-list (App.css:482-488); colour and
+   typography are INHERITED from the console, so no unmeasured token is named.
+   New prefix: .quality-gate-card lives in both its own rule and a grouped
+   selector (App.css:1227/1537) - redefining it would trip the cascade law. */
+.drafts-area { display: grid; gap: var(--spacing-md); }
+.drafts-area-controls { display: flex; flex-wrap: wrap; gap: var(--spacing-md); align-items: flex-end; }
+.drafts-area-field { display: flex; flex-direction: column; gap: var(--spacing-xs); }
+.drafts-area-label { font-size: var(--font-size-sm); opacity: 0.75; }
+.drafts-area-input {
+  background-color: var(--color-bg-secondary);
+  border: 1px solid var(--color-border);
+  border-radius: var(--border-radius-md);
+  padding: var(--spacing-xs) var(--spacing-sm);
+  color: inherit;
+  font: inherit;
+}
+.drafts-area-count { opacity: 0.7; }
+.drafts-area-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: var(--spacing-md); }
+.drafts-area-queue, .drafts-area-detail {
+  background-color: var(--color-bg-secondary);
+  border: 1px solid var(--color-border);
+  border-radius: var(--border-radius-xl);
+  padding: var(--spacing-md);
+  box-shadow: var(--elevation-2);
+}
+.drafts-area-queue { list-style: none; margin: 0; display: grid; gap: var(--spacing-xs); align-content: start; }
+.drafts-area-item {
+  display: grid; gap: var(--spacing-xs); width: 100%; text-align: left;
+  background: none; border: 1px solid transparent; border-radius: var(--border-radius-md);
+  padding: var(--spacing-sm); color: inherit; font: inherit; cursor: pointer;
+  transition: border-color var(--transition-base) var(--ease-out-expo),
+              background-color var(--transition-base) var(--ease-out-expo),
+              box-shadow var(--transition-base) var(--ease-out-expo);
+}
+.drafts-area-item[aria-current="true"] {
+  border-color: var(--color-border);
+  background-color: var(--color-bg-secondary);
+  box-shadow: var(--elevation-2);
+}
+.drafts-area-item-meta { opacity: 0.7; font-size: var(--font-size-sm); }
+.drafts-area-title, .drafts-area-subtitle { margin: 0 0 var(--spacing-xs); }
+.drafts-area-meta { opacity: 0.7; font-size: var(--font-size-sm); margin: 0 0 var(--spacing-sm); }
+.drafts-area-content {
+  white-space: pre-wrap; word-break: break-word; max-height: 24rem; overflow: auto;
+  border: 1px solid var(--color-border); border-radius: var(--border-radius-md);
+  padding: var(--spacing-sm); margin: 0 0 var(--spacing-sm);
+}
+.drafts-area-review { display: grid; gap: var(--spacing-xs); margin-bottom: var(--spacing-sm); }
+.drafts-area-criteria { margin: 0; padding-left: var(--spacing-md); }
+.drafts-area-reasoning { white-space: pre-wrap; margin: 0; opacity: 0.85; }
+.drafts-area-error { color: var(--color-error); }
+.drafts-area-note { opacity: 0.7; }
+.drafts-area-actions { display: flex; gap: var(--spacing-sm); margin-top: var(--spacing-sm); }
+@media (max-width: 1024px) { .drafts-area-body { grid-template-columns: 1fr; } }
