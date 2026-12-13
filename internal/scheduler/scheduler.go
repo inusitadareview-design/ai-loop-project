@@ -501,6 +501,7 @@ func (s *Scheduler) recordFailure(pipelineName string) error {
 // Returns 0 if the file does not exist or cannot be parsed.
 func (s *Scheduler) readFailureCount(pipelineName string) (int, error) {
 	path := s.failurePath(pipelineName)
+	// #nosec G304 -- failurePath derives from cfg.Paths.MemoryDir (boot-resolved) + pipelineName from callers gated by pipelineNameRegex or entry.Name()
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {

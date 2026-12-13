@@ -228,6 +228,7 @@ func (h *handlers) resetPipelineFailures(w http.ResponseWriter, r *http.Request)
 
 	// Verify pipeline exists.
 	path := filepath.Join(h.cfg.Paths.PipelinesDir, name+".yaml")
+	// #nosec G703 -- name validated by pipelineNameRegex at :223 before this filepath.Join
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		writeError(w, http.StatusNotFound,
 			fmt.Errorf("api: pipeline %q not found", name))
@@ -294,6 +295,7 @@ func (h *handlers) getPipelineMemory(w http.ResponseWriter, r *http.Request) {
 // isLocked returns true if a lock file exists for the pipeline.
 func (h *handlers) isLocked(pipelineName string) bool {
 	lockPath := filepath.Join(h.locksDir(), pipelineName+".lock")
+	// #nosec G703 -- callers pass name from entry.Name() (:88, not request-supplied) or after pipelineNameRegex gate; locksDir() derives from boot-resolved cfg.Logging.File
 	_, err := os.Stat(lockPath)
 	return err == nil
 }
@@ -301,6 +303,7 @@ func (h *handlers) isLocked(pipelineName string) bool {
 // isPaused returns true if the pipeline has too many consecutive failures.
 func (h *handlers) isPaused(pipelineName string) bool {
 	failPath := filepath.Join(h.cfg.Paths.MemoryDir, pipelineName+".failures")
+	// #nosec G304,G703 -- callers pass name from entry.Name() (:88) or after pipelineNameRegex gate; MemoryDir is boot-resolved cfg.Paths.MemoryDir
 	data, err := os.ReadFile(failPath)
 	if err != nil {
 		return false

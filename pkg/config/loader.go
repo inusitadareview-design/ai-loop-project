@@ -326,6 +326,7 @@ func Load(ctx context.Context, path string) (*Config, error) {
 		return nil, fmt.Errorf("config: load canceled: %w", err)
 	}
 
+	// #nosec G304 -- path is cfg.Paths.SettingsPath, boot-resolved via AILOOP_SETTINGS env or default, never request-supplied
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("config: read settings file %q: %w", path, err)
@@ -608,6 +609,7 @@ func loadSecrets(ctx context.Context, path string) (map[string]string, error) {
 	if info.Mode().Perm()&0o077 != 0 {
 		return nil, fmt.Errorf("secrets file %q has permission %04o: refusing to load a secrets file readable beyond its owner (G2.5 requires 0600)", path, info.Mode().Perm())
 	}
+	// #nosec G304 -- path is cfg.SecretsFile, boot-resolved via config; permissions 0600 gate at :609 enforces G2.5 before this ReadFile
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("read secrets file %q: %w", path, err)

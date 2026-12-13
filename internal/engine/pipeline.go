@@ -92,6 +92,7 @@ func LoadPipeline(ctx context.Context, path string) (*Pipeline, error) {
 		return nil, fmt.Errorf("engine: %w", err)
 	}
 
+	// #nosec G304 -- callers pass Join(PipelinesDir, name+".yaml") where name is gated by pipelineNameRegex or entry.Name(); PipelinesDir is boot-resolved
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("engine: read pipeline %q: %w", path, err)

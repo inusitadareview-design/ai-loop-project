@@ -140,6 +140,7 @@ func (s *Store) Append(ctx context.Context, pipelineID string, ev Event) error {
 	path := s.eventsPath(pipelineID)
 
 	// Open for append, create if missing, mode 0600 (owner rw only).
+	// #nosec G304 -- path derived from eventsPath which sanitizes with filepath.Base; gosec does not analyse through call expressions
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return fmt.Errorf("memory: open %q: %w", path, err)
@@ -291,6 +292,7 @@ func (s *Store) LastNStreaming(ctx context.Context, pipelineID string, n int) ([
 	}
 
 	// Read from end backwards.
+	// #nosec G304 -- path derived from eventsPath/SnapshotPath which sanitize with filepath.Base; gosec does not analyse through call expressions
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("memory: open %q: %w", path, err)
@@ -397,6 +399,7 @@ func (s *Store) Backup(ctx context.Context, pipelineID string) error {
 	}
 
 	// Open source for read.
+	// #nosec G304 -- src derived from eventsPath in Backup caller which sanitizes with filepath.Base; gosec does not analyse through call expressions
 	in, err := os.Open(src)
 	if err != nil {
 		return fmt.Errorf("memory: open source %q: %w", src, err)
@@ -404,6 +407,7 @@ func (s *Store) Backup(ctx context.Context, pipelineID string) error {
 	defer in.Close()
 
 	// Create/truncate destination.
+	// #nosec G304 -- dst derived from SnapshotPath or src+.bak in Backup caller which sanitizes with filepath.Base; gosec does not analyse through call expressions
 	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return fmt.Errorf("memory: open backup %q: %w", dst, err)
@@ -588,6 +592,7 @@ func (s *Store) lockFor(pipelineID string) *sync.Mutex {
 // not valid JSON, it is dropped and the rest is returned. An entirely
 // empty file yields an empty slice.
 func (s *Store) readEventsFile(path string) ([]Event, error) {
+	// #nosec G304 -- callers pass paths from eventsPath/SnapshotPath (filepath.Base sanitized) or os.ReadDir entry.Name(); gosec does not analyse through call expressions
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -711,6 +716,7 @@ func (s *Store) InvalidateSpentCache() {
 // sumCostsInFile reads a single .events.jsonl file and sums the "cost_usd"
 // field from events within the given time range.
 func (s *Store) sumCostsInFile(path string, start, end time.Time) (float64, error) {
+	// #nosec G304 -- callers pass paths from eventsPath/SnapshotPath (filepath.Base sanitized) or os.ReadDir entry.Name(); gosec does not analyse through call expressions
 	f, err := os.Open(path)
 	if err != nil {
 		return 0.0, err

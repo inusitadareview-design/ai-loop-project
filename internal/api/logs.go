@@ -98,6 +98,7 @@ func parseLogTailLines(raw string) (int, error) {
 // window starts mid-file the first (possibly partial) line is dropped
 // conservatively. The read is bounded by the window, never by line count (G3.4).
 func readLogWindow(path string) ([]string, bool, error) {
+	// #nosec G304 -- path is cfg.Logging.File, boot-resolved at startup, never request-supplied
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, false, err

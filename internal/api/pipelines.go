@@ -121,6 +121,7 @@ func (h *handlers) updatePipeline(w http.ResponseWriter, r *http.Request) {
 	}
 
 	path := filepath.Join(h.cfg.Paths.PipelinesDir, name+".yaml")
+	// #nosec G703 -- name validated by pipelineNameRegex at :117 before this filepath.Join
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		writeError(w, http.StatusNotFound,
 			fmt.Errorf("api: pipeline %q not found", name))
@@ -150,12 +151,14 @@ func (h *handlers) updatePipeline(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// #nosec G703 -- path derived from p.Name validated by p.Validate() (pipelineNameRegex) at :140 before Marshal/WriteFile
 	if err := os.WriteFile(path, yamlBytes, 0o600); err != nil {
 		writeError(w, http.StatusInternalServerError,
 			fmt.Errorf("api: write pipeline file: %w", err))
 		return
 	}
 	// The creation mode does not apply to an existing path; force it (G2.5/G2.8).
+	// #nosec G703 -- same path as :153, already validated by p.Validate() (pipelineNameRegex)
 	if err := os.Chmod(path, 0o600); err != nil {
 		writeError(w, http.StatusInternalServerError,
 			fmt.Errorf("api: chmod pipeline file: %w", err))
@@ -192,6 +195,7 @@ func (h *handlers) deletePipeline(w http.ResponseWriter, r *http.Request) {
 	}
 
 	path := filepath.Join(h.cfg.Paths.PipelinesDir, name+".yaml")
+	// #nosec G703 -- name validated by pipelineNameRegex at :188 before this filepath.Join
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		writeError(w, http.StatusNotFound,
 			fmt.Errorf("api: pipeline %q not found", name))
@@ -205,6 +209,7 @@ func (h *handlers) deletePipeline(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// #nosec G703 -- same path as :195, already validated by pipelineNameRegex at :188
 	if err := os.Remove(path); err != nil {
 		writeError(w, http.StatusInternalServerError,
 			fmt.Errorf("api: delete pipeline file: %w", err))
@@ -300,6 +305,7 @@ func (h *handlers) getTemplateContent(w http.ResponseWriter, r *http.Request) {
 	path := filepath.Join(templateDir, name+".md")
 
 	// Verify file exists
+	// #nosec G703 -- name validated by templateNameRegex at :293 before this filepath.Join; templateDir is a boot-resolved constant
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		writeError(w, http.StatusNotFound,
 			fmt.Errorf("api: template %q not found", name))
@@ -307,6 +313,7 @@ func (h *handlers) getTemplateContent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Read content
+	// #nosec G304,G703 -- same path as :303, already validated by templateNameRegex at :298; templateDir is a boot-resolved constant
 	content, err := os.ReadFile(path)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError,
