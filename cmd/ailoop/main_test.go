@@ -2,10 +2,13 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/SEU_USUARIO/ai-loop-project/pkg/config"
 )
 
 // writeMinimalSettings creates a valid settings.yaml inside a temp dir
@@ -86,6 +89,7 @@ func TestStubSubcommands(t *testing.T) {
 	implemented := map[string]bool{
 		"dashboard": true, // Sprint 7: real HTTP server via runDashboard()
 		"run":       true, // v1.140.0: real execution via RunNow
+		"pipelines": true, // v1.145.0: real listing via ReadDir + LoadPipeline
 	}
 
 	for _, sub := range root.Commands() {
@@ -222,5 +226,167 @@ func TestRun_KeepsLogsInsideTheFixture(t *testing.T) {
 	logPath := filepath.Join(filepath.Dir(path), "data", "logs", "ai_loop.log")
 	if _, err := os.Stat(logPath); err != nil {
 		t.Fatalf("log must live inside the fixture temp dir, got: %v", err)
+	}
+}
+
+// --- v1.145.0: the pipelines subcommand is a real listing -------------------
+
+// pipelinesTestEnv loads the settings written by the package helper and ASSERTS
+// the loaded pipelines dir is the fixture one, so a helper that stopped setting
+// pipelines_dir fails loudly here instead of silently reading the repo's real
+// pipelines (G5.5: validate the instrument before trusting the result).
+func pipelinesTestEnv(t *testing.T) (*App, string) {
+	t.Helper()
+	settingsPath := writeRunSettings(t)
+	cfg, err := config.Load(context.Background(), settingsPath)
+	if err != nil {
+		t.Fatalf("load settings: %v", err)
+	}
+	wantDir := filepath.Join(filepath.Dir(settingsPath), "pipelines")
+	if cfg.Paths.PipelinesDir != wantDir {
+		t.Fatalf("pipelines dir = %q, want the fixture %q", cfg.Paths.PipelinesDir, wantDir)
+	}
+	return &App{Config: cfg}, wantDir
+}
+
+func seedPipeline(t *testing.T, dir, file, body string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, file), []byte(body), 0o600); err != nil {
+		t.Fatalf("seed %s: %v", file, err)
+	}
+}
+
+func runPipelinesCmd(t *testing.T, app *App) (string, string, error) {
+	t.Helper()
+	root := app.newRootCmd()
+	var out, errb bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(&errb)
+	root.SetArgs([]string{"pipelines"})
+	err := root.Execute()
+	return out.String(), errb.String(), err
+}
+
+// The declared name drives the row and the order, NOT the filename: os.ReadDir
+// sorts by filename, so a_file.yaml(zeta) precedes z_file.yaml(alpha) and only a
+// real sort by p.Name puts alpha first. A dropped sort or a basename row dies.
+// The row is compared WHOLE after whitespace normalisation: tabwriter pads with
+// spaces and BOTH the description and the cron contain spaces, so indexing
+// strings.Fields cannot identify the columns (measured: f[len-1] was "*", not
+// "0", while the produced row was correct).
+func TestPipelinesCmd_ListsPipelines(t *testing.T) {
+	app, dir := pipelinesTestEnv(t)
+	seedPipeline(t, dir, "a_file.yaml", `name: zeta
+description: Zeta pipeline
+schedule:
+  enabled: false
+  cron: "0 3 * * *"
+stages:
+  - id: only
+    action: generate
+`)
+	seedPipeline(t, dir, "z_file.yaml", `name: alpha
+description: Alpha pipeline
+schedule:
+  enabled: true
+  cron: "0 6 * * *"
+stages:
+  - id: one
+    action: generate
+  - id: two
+    action: generate
+`)
+	out, errOut, err := runPipelinesCmd(t, app)
+	if err != nil {
+		t.Fatalf("pipelines: %v (stderr=%q)", err, errOut)
+	}
+	if strings.Contains(out, "not implemented") {
+		t.Fatalf("pipelines still prints a placeholder: %q", out)
+	}
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if len(lines) < 3 {
+		t.Fatalf("want header + 2 rows, got %d lines:\n%s", len(lines), out)
+	}
+	if got := strings.Join(strings.Fields(lines[0]), " "); got != "NAME DESCRIPTION STAGES SCHEDULE" {
+		t.Errorf("header = %q, want NAME DESCRIPTION STAGES SCHEDULE", got)
+	}
+	ia, iz := strings.Index(out, "alpha"), strings.Index(out, "zeta")
+	if ia < 0 || iz < 0 {
+		t.Fatalf("declared names missing (alpha=%d zeta=%d):\n%s", ia, iz, out)
+	}
+	if ia >= iz {
+		t.Errorf("rows not ordered by declared name: alpha at %d, zeta at %d:\n%s", ia, iz, out)
+	}
+	rows := map[string]string{}
+	for _, line := range lines[1:] {
+		norm := strings.Join(strings.Fields(line), " ")
+		if norm == "" {
+			continue
+		}
+		rows[strings.Fields(norm)[0]] = norm
+	}
+	if got, want := rows["alpha"], "alpha Alpha pipeline 2 0 6 * * *"; got != want {
+		t.Errorf("alpha row = %q, want %q (STAGES pinned to the 2 seeded stages, SCHEDULE to the enabled cron)", got, want)
+	}
+	if got, want := rows["zeta"], "zeta Zeta pipeline 1 off"; got != want {
+		t.Errorf("zeta row = %q, want %q (STAGES pinned to the 1 seeded stage, SCHEDULE off while disabled)", got, want)
+	}
+	if len(rows) != 2 {
+		t.Errorf("row count = %d, want 2: %q", len(rows), rows)
+	}
+}
+
+func TestPipelinesCmd_EmptyDir(t *testing.T) {
+	app, _ := pipelinesTestEnv(t)
+	out, errOut, err := runPipelinesCmd(t, app)
+	if err != nil {
+		t.Fatalf("empty dir must exit 0, got %v (stderr=%q)", err, errOut)
+	}
+	if !strings.Contains(out, "No pipelines found.") {
+		t.Errorf("empty dir message missing: %q", out)
+	}
+	if strings.Contains(out, "NAME") {
+		t.Errorf("empty dir must not print a table header: %q", out)
+	}
+}
+
+func TestPipelinesCmd_AbsentDir(t *testing.T) {
+	app, dir := pipelinesTestEnv(t)
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatalf("remove pipelines dir: %v", err)
+	}
+	out, errOut, err := runPipelinesCmd(t, app)
+	if err != nil {
+		t.Fatalf("absent dir must exit 0, got %v (stderr=%q)", err, errOut)
+	}
+	if !strings.Contains(out, "No pipelines found.") {
+		t.Errorf("absent dir message missing: %q", out)
+	}
+	if strings.Contains(out, "NAME") {
+		t.Errorf("absent dir must not print a table header: %q", out)
+	}
+}
+
+func TestPipelinesCmd_SkipsInvalidYAML(t *testing.T) {
+	app, dir := pipelinesTestEnv(t)
+	seedPipeline(t, dir, "good.yaml", `name: good
+description: Good pipeline
+stages:
+  - id: only
+    action: generate
+`)
+	seedPipeline(t, dir, "broken.yaml", "name: broken\n  bad: [\n")
+	out, errOut, err := runPipelinesCmd(t, app)
+	if err != nil {
+		t.Fatalf("a malformed file must not fail the command: %v", err)
+	}
+	if !strings.Contains(out, "good") {
+		t.Errorf("the VALID pipeline must still be listed:\n%s", out)
+	}
+	if strings.Contains(out, "broken") {
+		t.Errorf("the malformed pipeline must not be listed:\n%s", out)
+	}
+	if !strings.Contains(errOut, "broken.yaml") {
+		t.Errorf("stderr must NAME the skipped file, got %q", errOut)
 	}
 }

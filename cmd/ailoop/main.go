@@ -15,7 +15,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strings"
 	"syscall"
+	"text/tabwriter"
 
 	"github.com/rs/zerolog/log"
 	"github.com/spf13/cobra"
@@ -201,7 +203,60 @@ func (a *App) newComboCmd() *cobra.Command {
 }
 
 func (a *App) newPipelinesCmd() *cobra.Command {
-	return stub("pipelines", "Manage pipeline definitions")
+	return &cobra.Command{
+		Use:   "pipelines",
+		Short: "List the pipeline definitions in the pipelines directory",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := cmd.Context()
+			dir := a.Config.Paths.PipelinesDir
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				if os.IsNotExist(err) {
+					fmt.Fprintln(cmd.OutOrStdout(), "No pipelines found.")
+					return nil
+				}
+				return fmt.Errorf("pipelines: read dir %q: %w", dir, err)
+			}
+			type row struct {
+				name, description, schedule string
+				stages                      int
+			}
+			var rows []row
+			for _, entry := range entries {
+				if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".yaml") {
+					continue
+				}
+				name := strings.TrimSuffix(entry.Name(), ".yaml")
+				// Defense in depth: ReadDir yields basenames, never a caller path.
+				if !cliPipelineNameRegex.MatchString(name) {
+					fmt.Fprintf(cmd.ErrOrStderr(), "pipelines: skipping %q: invalid pipeline name\n", entry.Name())
+					continue
+				}
+				p, err := engine.LoadPipeline(ctx, filepath.Join(dir, name+".yaml"))
+				if err != nil {
+					fmt.Fprintf(cmd.ErrOrStderr(), "pipelines: skipping %q: %v\n", entry.Name(), err)
+					continue
+				}
+				schedule := "off"
+				if p.Schedule.Enabled {
+					schedule = p.Schedule.Cron
+				}
+				rows = append(rows, row{name: p.Name, description: p.Description, stages: len(p.Stages), schedule: schedule})
+			}
+			if len(rows) == 0 {
+				fmt.Fprintln(cmd.OutOrStdout(), "No pipelines found.")
+				return nil
+			}
+			sort.Slice(rows, func(i, j int) bool { return rows[i].name < rows[j].name })
+			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 8, 2, ' ', 0)
+			fmt.Fprintln(w, "NAME\tDESCRIPTION\tSTAGES\tSCHEDULE")
+			for _, r := range rows {
+				fmt.Fprintf(w, "%s\t%s\t%d\t%s\n", r.name, r.description, r.stages, r.schedule)
+			}
+			return w.Flush()
+		},
+	}
 }
 
 func (a *App) newMemoryCmd() *cobra.Command {
