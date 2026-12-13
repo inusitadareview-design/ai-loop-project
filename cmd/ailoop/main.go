@@ -268,7 +268,40 @@ func (a *App) newScheduleCmd() *cobra.Command {
 }
 
 func (a *App) newBudgetCmd() *cobra.Command {
-	return stub("budget", "Inspect and manage daily budget state")
+	return &cobra.Command{
+		Use:   "budget",
+		Short: "Show daily budget state: limit, spent and remaining",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := cmd.Context()
+			// Only the memory store is needed. buildRuntime() would pull in the
+			// router, engine and scheduler (and a.Logger) for a read-only report.
+			mem, err := memory.NewStore(a.Config.Paths.MemoryDir)
+			if err != nil {
+				return fmt.Errorf("budget: open memory store: %w", err)
+			}
+			spent, err := mem.GetSpentToday(ctx)
+			if err != nil {
+				return fmt.Errorf("budget: read spent: %w", err)
+			}
+			limit := a.Config.Budget.DailyLimitUSD
+			remaining := limit - spent
+			if remaining < 0 {
+				remaining = 0
+			}
+			pct := "n/a"
+			if limit > 0 {
+				pct = fmt.Sprintf("%.1f%%", spent/limit*100)
+			}
+			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 8, 2, ' ', 0)
+			fmt.Fprintln(w, "FIELD\tVALUE")
+			fmt.Fprintf(w, "DAILY_LIMIT\t$%.4f\n", limit)
+			fmt.Fprintf(w, "SPENT\t$%.4f\n", spent)
+			fmt.Fprintf(w, "REMAINING\t$%.4f\n", remaining)
+			fmt.Fprintf(w, "PERCENTAGE\t%s\n", pct)
+			return w.Flush()
+		},
+	}
 }
 
 func (a *App) newDashboardCmd() *cobra.Command {
