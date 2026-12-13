@@ -372,7 +372,28 @@ func (a *App) runDashboard(ctx context.Context) error {
 }
 
 func (a *App) newStatusCmd() *cobra.Command {
-	return stub("status", "Show runtime status of the AI Loop daemon")
+	return &cobra.Command{
+		Use:   "status",
+		Short: "Show version, scheduler state and resolved paths of this installation",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			// The GLOBAL scheduler state, not a per-pipeline cron: a schedule
+			// that never fires must not read as active (P5, G5.1).
+			scheduler := "off"
+			if a.Config.Scheduler.Enabled {
+				scheduler = "on"
+			}
+			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 8, 2, ' ', 0)
+			fmt.Fprintln(w, "FIELD\tVALUE")
+			fmt.Fprintf(w, "VERSION\t%s\n", Version)
+			fmt.Fprintf(w, "ENVIRONMENT\t%s\n", a.Config.App.Environment)
+			fmt.Fprintf(w, "SCHEDULER\t%s\n", scheduler)
+			fmt.Fprintf(w, "PIPELINES_DIR\t%s\n", a.Config.Paths.PipelinesDir)
+			fmt.Fprintf(w, "MEMORY_DIR\t%s\n", a.Config.Paths.MemoryDir)
+			fmt.Fprintf(w, "OUTPUTS_DIR\t%s\n", a.Config.Paths.OutputsDir)
+			return w.Flush()
+		},
+	}
 }
 
 // main is a thin wrapper around run. It exists solely to translate the

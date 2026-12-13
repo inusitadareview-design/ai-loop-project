@@ -90,6 +90,7 @@ func TestStubSubcommands(t *testing.T) {
 		"dashboard": true, // Sprint 7: real HTTP server via runDashboard()
 		"run":       true, // v1.140.0: real execution via RunNow
 		"pipelines": true, // v1.145.0: real listing via ReadDir + LoadPipeline
+		"status":    true, // v1.146.0: real installation report from the loaded config
 	}
 
 	for _, sub := range root.Commands() {
@@ -388,5 +389,134 @@ stages:
 	}
 	if !strings.Contains(errOut, "broken.yaml") {
 		t.Errorf("stderr must NAME the skipped file, got %q", errOut)
+	}
+}
+
+// --- v1.146.0: the status subcommand is a real installation report ----------
+
+// writeStatusSettings reuses the package helper and APPENDS an explicit
+// scheduler block, so the SCHEDULER row is driven by YAML bytes rather than by
+// a loader default the test never seeded.
+func writeStatusSettings(t *testing.T, schedulerEnabled bool) string {
+	t.Helper()
+	path := writeMinimalSettings(t)
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read settings: %v", err)
+	}
+	val := "false"
+	if schedulerEnabled {
+		val = "true"
+	}
+	block := "\nscheduler:\n  enabled: " + val + "\n"
+	if err := os.WriteFile(path, append(b, []byte(block)...), 0o600); err != nil {
+		t.Fatalf("append scheduler block: %v", err)
+	}
+	return path
+}
+
+func statusTestEnv(t *testing.T, schedulerEnabled bool) (*App, string) {
+	t.Helper()
+	path := writeStatusSettings(t, schedulerEnabled)
+	cfg, err := config.Load(context.Background(), path)
+	if err != nil {
+		t.Fatalf("load settings: %v", err)
+	}
+	return &App{Config: cfg}, path
+}
+
+func runStatusCmd(t *testing.T, app *App, extra ...string) (string, string, error) {
+	t.Helper()
+	root := app.newRootCmd()
+	var out, errb bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(&errb)
+	root.SetArgs(append([]string{"status"}, extra...))
+	err := root.Execute()
+	return out.String(), errb.String(), err
+}
+
+func statusRows(out string) map[string]string {
+	rows := map[string]string{}
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		f := strings.Fields(line)
+		if len(f) >= 2 && f[0] != "FIELD" {
+			rows[f[0]] = strings.Join(f[1:], " ")
+		}
+	}
+	return rows
+}
+
+// The paths are pinned to the FIXTURE bytes (derived from the settings file
+// location), never to the cfg the command itself read - comparing output to cfg
+// would assert a value the test set (G5.6). VERSION uses a sentinel so a
+// hardcoded "dev" dies.
+func TestStatusCmd_ReportsInstallation(t *testing.T) {
+	prev := Version
+	Version = "status-probe-9.9.9"
+	defer func() { Version = prev }()
+	app, settingsPath := statusTestEnv(t, false)
+	out, errOut, err := runStatusCmd(t, app)
+	if err != nil {
+		t.Fatalf("status: %v (stderr=%q)", err, errOut)
+	}
+	if strings.Contains(out, "not implemented") {
+		t.Fatalf("status still prints a placeholder: %q", out)
+	}
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if got := strings.Join(strings.Fields(lines[0]), " "); got != "FIELD VALUE" {
+		t.Errorf("header = %q, want FIELD VALUE", got)
+	}
+	rows := statusRows(out)
+	if rows["VERSION"] != "status-probe-9.9.9" {
+		t.Errorf("VERSION = %q, want the build version status-probe-9.9.9", rows["VERSION"])
+	}
+	dir := filepath.Dir(settingsPath)
+	if want := filepath.Join(dir, "data", "memory"); rows["MEMORY_DIR"] != want {
+		t.Errorf("MEMORY_DIR = %q, want the fixture path %q", rows["MEMORY_DIR"], want)
+	}
+	if want := filepath.Join(dir, "data", "outputs"); rows["OUTPUTS_DIR"] != want {
+		t.Errorf("OUTPUTS_DIR = %q, want the fixture path %q", rows["OUTPUTS_DIR"], want)
+	}
+	for _, k := range []string{"ENVIRONMENT", "SCHEDULER", "PIPELINES_DIR"} {
+		if rows[k] == "" {
+			t.Errorf("row %s missing or empty:\n%s", k, out)
+		}
+	}
+	if len(rows) != 6 {
+		t.Errorf("row count = %d, want 6: %q", len(rows), rows)
+	}
+}
+
+func TestStatusCmd_SchedulerOn(t *testing.T) {
+	app, _ := statusTestEnv(t, true)
+	out, _, err := runStatusCmd(t, app)
+	if err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	if got := statusRows(out)["SCHEDULER"]; got != "on" {
+		t.Errorf("SCHEDULER = %q, want on (settings seeded enabled: true)", got)
+	}
+}
+
+func TestStatusCmd_SchedulerOff(t *testing.T) {
+	app, _ := statusTestEnv(t, false)
+	out, _, err := runStatusCmd(t, app)
+	if err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	if got := statusRows(out)["SCHEDULER"]; got != "off" {
+		t.Errorf("SCHEDULER = %q, want off (settings seeded enabled: false) - a schedule that never fires must not read as active", got)
+	}
+}
+
+func TestStatusCmd_RejectsArgs(t *testing.T) {
+	app, _ := statusTestEnv(t, false)
+	out, _, err := runStatusCmd(t, app, "extra")
+	if err == nil {
+		t.Fatalf("status must refuse an argument, got nil error and output %q", out)
+	}
+	if strings.Contains(out, "FIELD") {
+		t.Errorf("a refused invocation must not print the table: %q", out)
 	}
 }
