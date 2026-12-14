@@ -260,7 +260,116 @@ func (a *App) newPipelinesCmd() *cobra.Command {
 }
 
 func (a *App) newMemoryCmd() *cobra.Command {
-	return stub("memory", "Inspect and manage persistent memory")
+	var limit int
+	c := &cobra.Command{
+		Use:   "memory [pipeline]",
+		Short: "Inspect persistent memory: list pipelines or show events",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			dir := a.Config.Paths.MemoryDir
+			if len(args) == 0 {
+				return a.memoryListPipelines(cmd, dir)
+			}
+			return a.memoryShowEvents(cmd, dir, args[0], limit)
+		},
+	}
+	c.Flags().IntVar(&limit, "limit", 50, "max events to show (max 500)")
+	return c
+}
+
+// memoryListPipelines derives the ids from the *.events.jsonl files, the same
+// way GetSpentToday does (store.go:672-683); the Store exposes no ListPipelines.
+func (a *App) memoryListPipelines(cmd *cobra.Command, dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			fmt.Fprintln(cmd.OutOrStdout(), "No pipelines with memory.")
+			return nil
+		}
+		return fmt.Errorf("memory: read dir %q: %w", dir, err)
+	}
+	type row struct {
+		name   string
+		events int
+	}
+	var rows []row
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".events.jsonl") {
+			continue
+		}
+		name := strings.TrimSuffix(e.Name(), ".events.jsonl")
+		// #nosec G304 -- dir is cfg.Paths.MemoryDir at the only call site (newMemoryCmd RunE);
+		// e.Name() is an os.ReadDir basename, never request-supplied. No traversal source.
+		data, rerr := os.ReadFile(filepath.Join(dir, e.Name()))
+		if rerr != nil {
+			fmt.Fprintf(cmd.ErrOrStderr(), "memory: skipping %q: %v\n", e.Name(), rerr)
+			continue
+		}
+		rows = append(rows, row{name: name, events: strings.Count(string(data), "\n")})
+	}
+	if len(rows) == 0 {
+		fmt.Fprintln(cmd.OutOrStdout(), "No pipelines with memory.")
+		return nil
+	}
+	sort.Slice(rows, func(i, j int) bool { return rows[i].name < rows[j].name })
+	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 8, 2, ' ', 0)
+	fmt.Fprintln(w, "PIPELINE\tEVENTS")
+	for _, r := range rows {
+		fmt.Fprintf(w, "%s\t%d\n", r.name, r.events)
+	}
+	return w.Flush()
+}
+
+func (a *App) memoryShowEvents(cmd *cobra.Command, dir, name string, limit int) error {
+	// Defense in depth, mirroring run: the store sanitizes with filepath.Base,
+	// but an invalid name must be refused at the boundary, not silently rewritten.
+	if !cliPipelineNameRegex.MatchString(name) {
+		return fmt.Errorf("memory: invalid pipeline name %q", name)
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 500 {
+		limit = 500
+	}
+	mem, err := memory.NewStore(dir)
+	if err != nil {
+		return fmt.Errorf("memory: open store: %w", err)
+	}
+	evs, err := mem.LastN(cmd.Context(), name, limit)
+	if err != nil {
+		return fmt.Errorf("memory: read events for %q: %w", name, err)
+	}
+	if len(evs) == 0 {
+		fmt.Fprintf(cmd.OutOrStdout(), "No events for pipeline %q.\n", name)
+		return nil
+	}
+	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 8, 2, ' ', 0)
+	fmt.Fprintln(w, "TIMESTAMP\tTYPE\tSTAGE\tDATA_SUMMARY")
+	for _, ev := range evs {
+		stage := ev.StageID
+		if stage == "" {
+			stage = "-"
+		}
+		summary := ""
+		if len(ev.Data) > 0 {
+			keys := make([]string, 0, len(ev.Data))
+			for k := range ev.Data {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			parts := make([]string, 0, len(keys))
+			for _, k := range keys {
+				parts = append(parts, fmt.Sprintf("%s=%v", k, ev.Data[k]))
+			}
+			summary = strings.Join(parts, ", ")
+			if len(summary) > 80 {
+				summary = summary[:77] + "..."
+			}
+		}
+		fmt.Fprintf(w, "%d\t%s\t%s\t%s\n", ev.Timestamp, ev.Type, stage, summary)
+	}
+	return w.Flush()
 }
 
 func (a *App) newScheduleCmd() *cobra.Command {

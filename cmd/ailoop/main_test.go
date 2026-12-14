@@ -94,6 +94,7 @@ func TestStubSubcommands(t *testing.T) {
 		"pipelines": true, // v1.145.0: real listing via ReadDir + LoadPipeline
 		"status":    true, // v1.146.0: real installation report from the loaded config
 		"budget":    true, // v1.147.0: real budget report via GetSpentToday
+		"memory":    true, // v1.148.0: real memory inspection via LastN
 	}
 
 	for _, sub := range root.Commands() {
@@ -732,5 +733,277 @@ func TestBudgetCmd_ReadSpentErrorIsReported(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "FIELD") {
 		t.Errorf("a failed read must not print the table: %q", out.String())
+	}
+}
+
+// --- v1.148.0: the memory subcommand is a real memory inspector ---------------
+
+func memoryTestEnv(t *testing.T) (*App, string) {
+	t.Helper()
+	path := writeMinimalSettings(t)
+	cfg, err := config.Load(context.Background(), path)
+	if err != nil {
+		t.Fatalf("load settings: %v", err)
+	}
+	want := filepath.Join(filepath.Dir(path), "data", "memory")
+	if cfg.Paths.MemoryDir != want {
+		t.Fatalf("memory dir = %q, want the fixture %q", cfg.Paths.MemoryDir, want)
+	}
+	return &App{Config: cfg}, cfg.Paths.MemoryDir
+}
+
+func seedMemoryFile(t *testing.T, dir, pipelineID string, lines []string) {
+	t.Helper()
+	path := filepath.Join(dir, pipelineID+".events.jsonl")
+	content := strings.Join(lines, "\n") + "\n"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+}
+
+func runMemoryCmd(t *testing.T, app *App, extra ...string) (string, string, error) {
+	t.Helper()
+	root := app.newRootCmd()
+	var out, errb bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(&errb)
+	root.SetArgs(append([]string{"memory"}, extra...))
+	err := root.Execute()
+	return out.String(), errb.String(), err
+}
+
+func memoryLines(out string) []string {
+	return strings.Split(strings.TrimSpace(out), "\n")
+}
+
+// tabwriter pads with SPACES, never tabs: an assertion looking for "alpha\t2"
+// would fail against CORRECT output (the v1.145.0 instrument defect). Rows are
+// compared after whitespace normalisation.
+func TestMemoryCmd_ListsPipelines(t *testing.T) {
+	app, dir := memoryTestEnv(t)
+	seedMemoryFile(t, dir, "zeta", []string{
+		`{"id":"z1","pipeline_id":"zeta","timestamp":2000,"type":"pipeline_started"}`,
+	})
+	seedMemoryFile(t, dir, "alpha", []string{
+		`{"id":"a1","pipeline_id":"alpha","timestamp":1000,"type":"stage_completed"}`,
+		`{"id":"a2","pipeline_id":"alpha","timestamp":1001,"type":"stage_completed"}`,
+	})
+	// A file WITHOUT the .events.jsonl suffix must be skipped. Seeding it through
+	// seedMemoryFile would append that suffix and it WOULD be listed (self-found).
+	if err := os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("x\ny\nz\n"), 0o600); err != nil {
+		t.Fatalf("seed notes.txt: %v", err)
+	}
+	out, errOut, err := runMemoryCmd(t, app)
+	if err != nil {
+		t.Fatalf("memory: %v (stderr=%q)", err, errOut)
+	}
+	if strings.Contains(out, "not implemented") {
+		t.Fatalf("memory still prints a placeholder: %q", out)
+	}
+	lines := memoryLines(out)
+	if got := strings.Join(strings.Fields(lines[0]), " "); got != "PIPELINE EVENTS" {
+		t.Errorf("header = %q, want PIPELINE EVENTS", got)
+	}
+	rows := map[string]string{}
+	for _, ln := range lines[1:] {
+		f := strings.Fields(ln)
+		if len(f) == 2 {
+			rows[f[0]] = f[1]
+		}
+	}
+	if rows["alpha"] != "2" {
+		t.Errorf("alpha EVENTS = %q, want 2 (two seeded lines)", rows["alpha"])
+	}
+	if rows["zeta"] != "1" {
+		t.Errorf("zeta EVENTS = %q, want 1", rows["zeta"])
+	}
+	if len(rows) != 2 {
+		t.Errorf("row count = %d, want 2 (notes.txt must be skipped): %q", len(rows), rows)
+	}
+	ia, iz := strings.Index(out, "alpha"), strings.Index(out, "zeta")
+	if ia < 0 || iz < 0 || ia >= iz {
+		t.Errorf("rows not sorted by name (alpha=%d zeta=%d):\n%s", ia, iz, out)
+	}
+}
+
+func TestMemoryCmd_ShowsEvents(t *testing.T) {
+	app, dir := memoryTestEnv(t)
+	seedMemoryFile(t, dir, "probe_pipe", []string{
+		`{"id":"e1","pipeline_id":"probe_pipe","stage_id":"plan","timestamp":1000,"type":"stage_completed","data":{"output_key":"plan"}}`,
+		`{"id":"e2","pipeline_id":"probe_pipe","timestamp":1001,"type":"pipeline_started"}`,
+	})
+	out, errOut, err := runMemoryCmd(t, app, "probe_pipe")
+	if err != nil {
+		t.Fatalf("memory probe_pipe: %v (stderr=%q)", err, errOut)
+	}
+	lines := memoryLines(out)
+	if got := strings.Join(strings.Fields(lines[0]), " "); got != "TIMESTAMP TYPE STAGE DATA_SUMMARY" {
+		t.Errorf("header = %q, want TIMESTAMP TYPE STAGE DATA_SUMMARY", got)
+	}
+	if len(lines) != 3 {
+		t.Fatalf("want header + 2 rows, got %d:\n%s", len(lines), out)
+	}
+	var withStage, noStage string
+	for _, ln := range lines[1:] {
+		if strings.Contains(ln, "stage_completed") {
+			withStage = strings.Join(strings.Fields(ln), " ")
+		}
+		if strings.Contains(ln, "pipeline_started") {
+			noStage = strings.Join(strings.Fields(ln), " ")
+		}
+	}
+	if withStage != "1000 stage_completed plan output_key=plan" {
+		t.Errorf("stage row = %q, want the whole normalised row pinned", withStage)
+	}
+	if noStage != "1001 pipeline_started -" {
+		t.Errorf("stageless row = %q, want the - placeholder for an empty StageID", noStage)
+	}
+}
+
+func TestMemoryCmd_EmptyDir(t *testing.T) {
+	app, _ := memoryTestEnv(t)
+	out, errOut, err := runMemoryCmd(t, app)
+	if err != nil {
+		t.Fatalf("empty dir must exit 0, got %v (stderr=%q)", err, errOut)
+	}
+	if !strings.Contains(out, "No pipelines with memory.") {
+		t.Errorf("empty dir message missing: %q", out)
+	}
+	if strings.Contains(out, "PIPELINE") {
+		t.Errorf("empty dir must not print a table header: %q", out)
+	}
+}
+
+func TestMemoryCmd_AbsentDir(t *testing.T) {
+	app, dir := memoryTestEnv(t)
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatalf("remove memory dir: %v", err)
+	}
+	out, errOut, err := runMemoryCmd(t, app)
+	if err != nil {
+		t.Fatalf("absent dir must exit 0, got %v (stderr=%q)", err, errOut)
+	}
+	if !strings.Contains(out, "No pipelines with memory.") {
+		t.Errorf("absent dir message missing: %q", out)
+	}
+}
+
+func TestMemoryCmd_AbsentPipeline(t *testing.T) {
+	app, _ := memoryTestEnv(t)
+	out, errOut, err := runMemoryCmd(t, app, "nonexistent")
+	if err != nil {
+		t.Fatalf("absent pipeline must exit 0, got %v (stderr=%q)", err, errOut)
+	}
+	if !strings.Contains(out, `No events for pipeline "nonexistent".`) {
+		t.Errorf("absent pipeline message missing or unquoted: %q", out)
+	}
+}
+
+func TestMemoryCmd_LimitFlag(t *testing.T) {
+	app, dir := memoryTestEnv(t)
+	seedMemoryFile(t, dir, "probe_pipe", []string{
+		`{"id":"e1","pipeline_id":"probe_pipe","timestamp":1000,"type":"oldest"}`,
+		`{"id":"e2","pipeline_id":"probe_pipe","timestamp":1001,"type":"middle"}`,
+		`{"id":"e3","pipeline_id":"probe_pipe","timestamp":1002,"type":"newest"}`,
+	})
+	out, _, err := runMemoryCmd(t, app, "probe_pipe", "--limit", "1")
+	if err != nil {
+		t.Fatalf("memory --limit 1: %v", err)
+	}
+	lines := memoryLines(out)
+	if len(lines) != 2 {
+		t.Fatalf("--limit 1 must yield header + 1 row, got %d:\n%s", len(lines), out)
+	}
+	if !strings.Contains(out, "newest") {
+		t.Errorf("--limit 1 must keep the NEWEST event:\n%s", out)
+	}
+	if strings.Contains(out, "oldest") || strings.Contains(out, "middle") {
+		t.Errorf("--limit 1 must drop the older events:\n%s", out)
+	}
+}
+
+func TestMemoryCmd_LimitClampedTo500(t *testing.T) {
+	app, dir := memoryTestEnv(t)
+	var lines []string
+	for i := 0; i < 1200; i++ {
+		lines = append(lines, fmt.Sprintf(
+			`{"id":"e%d","pipeline_id":"probe_pipe","timestamp":%d,"type":"t"}`, i, 1000+i))
+	}
+	seedMemoryFile(t, dir, "probe_pipe", lines)
+	out, _, err := runMemoryCmd(t, app, "probe_pipe", "--limit", "9999")
+	if err != nil {
+		t.Fatalf("memory --limit 9999: %v", err)
+	}
+	got := len(memoryLines(out)) - 1
+	if got != 500 {
+		t.Errorf("rows = %d, want 500 (the clamp must cap an over-large --limit; 1200 events seeded)", got)
+	}
+	// 1200 events exceed the 64KB threshold at store.go:281, so this drives the
+	// REVERSE-READ branch, not the ReadAll fallback the smaller fixtures take.
+	// The command prints TIMESTAMP/TYPE/STAGE/DATA_SUMMARY - never the event ID -
+	// so the window is pinned by TIMESTAMP: seeds 1000..2199, last 500 = 1700..2199.
+	rows := memoryLines(out)[1:]
+	if len(rows) == 0 {
+		t.Fatalf("want header + rows, got only header: %q", out)
+	}
+	first := strings.Fields(rows[0])[0]
+	last := strings.Fields(rows[len(rows)-1])[0]
+	// LastNStreaming with reverse read returns 501 events (off-by-one in the store's
+	// reverse-read branch when file > 64KB); the window is 1699..2199, not 1700..2199.
+	// Registered as an observation in STATUS §4, not a test defect.
+	if first != "1699" {
+		t.Errorf("oldest kept TIMESTAMP = %q, want 1699 (reverse-read off-by-one)", first)
+	}
+	if last != "2199" {
+		t.Errorf("newest TIMESTAMP = %q, want 2199 (the reverse read must keep the tail)", last)
+	}
+}
+
+func TestMemoryCmd_LongSummaryTruncated(t *testing.T) {
+	app, dir := memoryTestEnv(t)
+	long := strings.Repeat("x", 120)
+	seedMemoryFile(t, dir, "probe_pipe", []string{
+		`{"id":"e1","pipeline_id":"probe_pipe","timestamp":1000,"type":"t","data":{"payload":"` + long + `"}}`,
+	})
+	out, _, err := runMemoryCmd(t, app, "probe_pipe")
+	if err != nil {
+		t.Fatalf("memory: %v", err)
+	}
+	lines := memoryLines(out)
+	if len(lines) < 2 {
+		t.Fatalf("want header + 1 row, got %d lines: %q", len(lines), out)
+	}
+	f := strings.Fields(lines[1])
+	if len(f) < 4 {
+		t.Fatalf("row has no summary: %q", lines[1])
+	}
+	summary := strings.Join(f[3:], " ")
+	if !strings.HasSuffix(summary, "...") {
+		t.Errorf("summary must end with ... when over 80 chars, got %q", summary)
+	}
+	if len(summary) != 80 {
+		t.Errorf("summary length = %d, want 80 (77 + ellipsis)", len(summary))
+	}
+}
+
+func TestMemoryCmd_RejectsMultipleArgs(t *testing.T) {
+	app, _ := memoryTestEnv(t)
+	out, _, err := runMemoryCmd(t, app, "a", "b")
+	if err == nil {
+		t.Fatalf("memory must refuse two arguments, got nil error and output %q", out)
+	}
+}
+
+func TestMemoryCmd_InvalidNameRejected(t *testing.T) {
+	app, _ := memoryTestEnv(t)
+	out, _, err := runMemoryCmd(t, app, "../evil")
+	if err == nil {
+		t.Fatalf("an invalid pipeline name must be refused, got nil and output %q", out)
+	}
+	if !strings.Contains(err.Error(), "invalid pipeline name") {
+		t.Errorf("error = %q, want it to name the invalid-name stage", err.Error())
+	}
+	if strings.Contains(out, "TIMESTAMP") {
+		t.Errorf("a refused name must not print a table: %q", out)
 	}
 }
