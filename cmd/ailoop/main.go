@@ -373,7 +373,66 @@ func (a *App) memoryShowEvents(cmd *cobra.Command, dir, name string, limit int) 
 }
 
 func (a *App) newScheduleCmd() *cobra.Command {
-	return stub("schedule", "Manage scheduled pipeline executions")
+	return &cobra.Command{
+		Use:   "schedule",
+		Short: "Show scheduler state and scheduled pipelines",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := cmd.Context()
+			globalOn := a.Config.Scheduler.Enabled
+			state := "off"
+			if globalOn {
+				state = "on"
+			}
+			// P5: the GLOBAL state is printed BEFORE any per-pipeline cron, so a
+			// cron can never be read as a promise while the scheduler is off.
+			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 8, 2, ' ', 0)
+			fmt.Fprintln(w, "FIELD\tVALUE")
+			fmt.Fprintf(w, "SCHEDULER\t%s\n", state)
+			fmt.Fprintf(w, "TIMEZONE\t%s\n", a.Config.Scheduler.Timezone)
+			if err := w.Flush(); err != nil {
+				return fmt.Errorf("schedule: write state: %w", err)
+			}
+			// ReadDir + LoadPipeline, the pipelines pattern (v1.145.0). ListScheduled
+			// is a *Scheduler method and building one dereferences a.Logger, which a
+			// read-only report must not require. The filter mirrors scheduler.go:622.
+			entries, err := os.ReadDir(a.Config.Paths.PipelinesDir)
+			if err != nil && !os.IsNotExist(err) {
+				return fmt.Errorf("schedule: read pipelines dir: %w", err)
+			}
+			type row struct{ name, cron, state string }
+			var rows []row
+			for _, e := range entries {
+				if e.IsDir() || !strings.HasSuffix(e.Name(), ".yaml") {
+					continue
+				}
+				p, lerr := engine.LoadPipeline(ctx, filepath.Join(a.Config.Paths.PipelinesDir, e.Name()))
+				if lerr != nil {
+					fmt.Fprintf(cmd.ErrOrStderr(), "schedule: skipping %q: %v\n", e.Name(), lerr)
+					continue
+				}
+				if !p.Schedule.Enabled || p.Schedule.Cron == "" {
+					continue
+				}
+				st := "blocked"
+				if globalOn {
+					st = "scheduled"
+				}
+				rows = append(rows, row{name: p.Name, cron: p.Schedule.Cron, state: st})
+			}
+			if len(rows) == 0 {
+				fmt.Fprintln(cmd.OutOrStdout(), "No scheduled pipelines.")
+				return nil
+			}
+			sort.Slice(rows, func(i, j int) bool { return rows[i].name < rows[j].name })
+			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 8, 2, ' ', 0)
+			fmt.Fprintln(tw, "PIPELINE\tCRON\tSTATE")
+			for _, r := range rows {
+				fmt.Fprintf(tw, "%s\t%s\t%s\n", r.name, r.cron, r.state)
+			}
+			return tw.Flush()
+		},
+	}
 }
 
 func (a *App) newBudgetCmd() *cobra.Command {

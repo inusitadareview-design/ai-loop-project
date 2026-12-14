@@ -95,6 +95,7 @@ func TestStubSubcommands(t *testing.T) {
 		"status":    true, // v1.146.0: real installation report from the loaded config
 		"budget":    true, // v1.147.0: real budget report via GetSpentToday
 		"memory":    true, // v1.148.0: real memory inspection via LastN
+		"schedule":  true, // v1.149.0: real scheduler report, global state + per-pipeline cron
 	}
 
 	for _, sub := range root.Commands() {
@@ -1005,5 +1006,226 @@ func TestMemoryCmd_InvalidNameRejected(t *testing.T) {
 	}
 	if strings.Contains(out, "TIMESTAMP") {
 		t.Errorf("a refused name must not print a table: %q", out)
+	}
+}
+
+// --- v1.149.0: the schedule subcommand declares the GLOBAL state (P5) ---------
+
+// writeScheduleSettings raises ONLY the scheduler block and pipelines_dir on top
+// of the package helper, so the global on/off state is driven by YAML bytes.
+func writeScheduleSettings(t *testing.T, globalEnabled string) string {
+	t.Helper()
+	path := writeMinimalSettings(t)
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read settings: %v", err)
+	}
+	const anchor = "paths:\n"
+	if !strings.Contains(string(b), anchor) {
+		t.Fatalf("fixture has no paths block; the helper changed")
+	}
+	dir := filepath.Dir(path)
+	out := strings.Replace(string(b), anchor,
+		anchor+"  pipelines_dir: "+filepath.Join(dir, "pipelines")+"\n", 1)
+	out = "scheduler:\n  enabled: " + globalEnabled + "\n  timezone: UTC\n" + out
+	if err := os.WriteFile(path, []byte(out), 0o600); err != nil {
+		t.Fatalf("write settings: %v", err)
+	}
+	return path
+}
+
+func scheduleTestEnv(t *testing.T, globalEnabled string) (*App, string) {
+	t.Helper()
+	path := writeScheduleSettings(t, globalEnabled)
+	cfg, err := config.Load(context.Background(), path)
+	if err != nil {
+		t.Fatalf("load settings: %v", err)
+	}
+	want := filepath.Join(filepath.Dir(path), "pipelines")
+	if cfg.Paths.PipelinesDir != want {
+		t.Fatalf("pipelines dir = %q, want the fixture %q", cfg.Paths.PipelinesDir, want)
+	}
+	if err := os.MkdirAll(want, 0o700); err != nil {
+		t.Fatalf("mkdir pipelines: %v", err)
+	}
+	return &App{Config: cfg}, want
+}
+
+func seedSchedulePipeline(t *testing.T, dir, file, name, cron string, enabled bool) {
+	t.Helper()
+	y := fmt.Sprintf(
+		"name: %s\ndescription: probe\nschedule:\n  enabled: %t\n  cron: %q\n"+
+			"stages:\n  - id: s1\n    action: generate\n    prompt_file: p.md\n    output_key: out\n",
+		name, enabled, cron)
+	if err := os.WriteFile(filepath.Join(dir, file), []byte(y), 0o600); err != nil {
+		t.Fatalf("seed %s: %v", file, err)
+	}
+}
+
+func runScheduleCmd(t *testing.T, app *App, extra ...string) (string, string, error) {
+	t.Helper()
+	root := app.newRootCmd()
+	var out, errb bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(&errb)
+	root.SetArgs(append([]string{"schedule"}, extra...))
+	err := root.Execute()
+	return out.String(), errb.String(), err
+}
+
+// tabwriter pads with SPACES; rows are compared WHOLE after normalisation
+// because the cron itself contains spaces (the v1.145.0 instrument defect).
+func scheduleLines(out string) []string {
+	var l []string
+	for _, ln := range strings.Split(out, "\n") {
+		if n := strings.Join(strings.Fields(ln), " "); n != "" {
+			l = append(l, n)
+		}
+	}
+	return l
+}
+
+// The P5 CONTRAST in ONE output, plus the sort instrument: a_file.yaml declares
+// zeta and z_file.yaml declares alpha, so ReadDir order is the REVERSE of the
+// required order (the inversion trick v1.148.0 abandoned).
+func TestScheduleCmd_GlobalOffBlocksEveryCron(t *testing.T) {
+	app, dir := scheduleTestEnv(t, "false")
+	seedSchedulePipeline(t, dir, "a_file.yaml", "zeta", "0 8,18 * * *", true)
+	seedSchedulePipeline(t, dir, "z_file.yaml", "alpha", "0 8,18 * * *", true)
+	out, errOut, err := runScheduleCmd(t, app)
+	if err != nil {
+		t.Fatalf("schedule: %v (stderr=%q)", err, errOut)
+	}
+	if strings.Contains(out, "not implemented") {
+		t.Fatalf("schedule still prints a placeholder: %q", out)
+	}
+	got := scheduleLines(out)
+	want := []string{
+		"FIELD VALUE",
+		"SCHEDULER off",
+		"TIMEZONE UTC",
+		"PIPELINE CRON STATE",
+		"alpha 0 8,18 * * * blocked",
+		"zeta 0 8,18 * * * blocked",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("lines = %d, want %d:\n%q", len(got), len(want), got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("line %d = %q, want %q", i, got[i], want[i])
+		}
+	}
+}
+
+func TestScheduleCmd_GlobalOnSchedules(t *testing.T) {
+	app, dir := scheduleTestEnv(t, "true")
+	seedSchedulePipeline(t, dir, "one.yaml", "alpha", "0 8,18 * * *", true)
+	out, errOut, err := runScheduleCmd(t, app)
+	if err != nil {
+		t.Fatalf("schedule: %v (stderr=%q)", err, errOut)
+	}
+	got := scheduleLines(out)
+	want := []string{
+		"FIELD VALUE", "SCHEDULER on", "TIMEZONE UTC",
+		"PIPELINE CRON STATE", "alpha 0 8,18 * * * scheduled",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("lines = %d, want %d:\n%q", len(got), len(want), got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("line %d = %q, want %q", i, got[i], want[i])
+		}
+	}
+}
+
+func TestScheduleCmd_SkipsDisabledAndCronless(t *testing.T) {
+	app, dir := scheduleTestEnv(t, "true")
+	seedSchedulePipeline(t, dir, "keep.yaml", "keep", "0 8 * * *", true)
+	seedSchedulePipeline(t, dir, "off.yaml", "offpipe", "0 8 * * *", false)
+	seedSchedulePipeline(t, dir, "nocron.yaml", "nocron", "", true)
+	out, _, err := runScheduleCmd(t, app)
+	if err != nil {
+		t.Fatalf("schedule: %v", err)
+	}
+	got := scheduleLines(out)
+	if len(got) != 5 {
+		t.Fatalf("want 4 header/state lines + 1 row, got %d:\n%q", len(got), got)
+	}
+	if got[4] != "keep 0 8 * * * scheduled" {
+		t.Errorf("row = %q, want only the enabled pipeline with a cron", got[4])
+	}
+	if strings.Contains(out, "offpipe") || strings.Contains(out, "nocron") {
+		t.Errorf("a disabled or cronless pipeline must be filtered (scheduler.go:622):\n%s", out)
+	}
+}
+
+func TestScheduleCmd_EmptyDir(t *testing.T) {
+	app, _ := scheduleTestEnv(t, "false")
+	out, errOut, err := runScheduleCmd(t, app)
+	if err != nil {
+		t.Fatalf("empty dir must exit 0, got %v (stderr=%q)", err, errOut)
+	}
+	if !strings.Contains(out, "No scheduled pipelines.") {
+		t.Errorf("empty dir message missing: %q", out)
+	}
+	if strings.Contains(out, "PIPELINE") {
+		t.Errorf("empty dir must not print the row header: %q", out)
+	}
+	if !strings.Contains(out, "SCHEDULER") {
+		t.Errorf("the global state must be printed even with no pipelines: %q", out)
+	}
+}
+
+func TestScheduleCmd_AbsentDir(t *testing.T) {
+	app, dir := scheduleTestEnv(t, "false")
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatalf("remove pipelines dir: %v", err)
+	}
+	out, errOut, err := runScheduleCmd(t, app)
+	if err != nil {
+		t.Fatalf("absent dir must exit 0, got %v (stderr=%q)", err, errOut)
+	}
+	if !strings.Contains(out, "No scheduled pipelines.") {
+		t.Errorf("absent dir message missing: %q", out)
+	}
+	if !strings.Contains(out, "SCHEDULER") {
+		t.Errorf("the global state must survive an absent dir: %q", out)
+	}
+}
+
+func TestScheduleCmd_SkipsInvalidYAML(t *testing.T) {
+	app, dir := scheduleTestEnv(t, "true")
+	seedSchedulePipeline(t, dir, "good.yaml", "good", "0 8 * * *", true)
+	if err := os.WriteFile(filepath.Join(dir, "bad.yaml"), []byte("name: [unclosed\n"), 0o600); err != nil {
+		t.Fatalf("seed bad.yaml: %v", err)
+	}
+	out, errOut, err := runScheduleCmd(t, app)
+	if err != nil {
+		t.Fatalf("a malformed file must not fail the command: %v", err)
+	}
+	// tabwriter pads with SPACES, so a single-space needle can never match
+	// (the v1.145.0 instrument defect). Compare the row WHOLE after normalisation.
+	got := scheduleLines(out)
+	if len(got) != 5 {
+		t.Fatalf("want 4 header/state lines + 1 row, got %d:\n%q", len(got), got)
+	}
+	if got[4] != "good 0 8 * * * scheduled" {
+		t.Errorf("row = %q, want the valid row to survive the malformed file", got[4])
+	}
+	if !strings.Contains(errOut, "bad.yaml") {
+		t.Errorf("stderr must NAME the skipped file, got %q", errOut)
+	}
+}
+
+func TestScheduleCmd_RejectsArgs(t *testing.T) {
+	app, _ := scheduleTestEnv(t, "false")
+	out, _, err := runScheduleCmd(t, app, "extra")
+	if err == nil {
+		t.Fatalf("schedule must refuse an argument, got nil error and output %q", out)
+	}
+	if strings.Contains(out, "SCHEDULER") {
+		t.Errorf("a refused invocation must not print the report: %q", out)
 	}
 }
