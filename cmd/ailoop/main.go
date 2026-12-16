@@ -191,7 +191,31 @@ func sortedKeys(m map[string]string) []string {
 }
 
 func (a *App) newDiscoverCmd() *cobra.Command {
-	return stub("discover", "Resolve provider endpoints via discovery")
+	return &cobra.Command{
+		Use:   "discover",
+		Short: "Resolve the OmniRoute endpoint via the I4 discovery chain",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			// ENV_OVERRIDE is READ, never inferred from the URL shape: resolveOnce
+			// returns the env value first, so a set var means the env branch won.
+			// When it is unset the endpoint came from DNS or the default and this
+			// command does not guess which - re-probing DNS here would duplicate I4
+			// and could disagree with the Resolver's own probe.
+			override := "unset"
+			if strings.TrimSpace(os.Getenv("OMNI_ROUTE_URL")) != "" {
+				override = "set"
+			}
+			endpoint, err := router.NewResolver(a.Config, a.Logger).Resolve(cmd.Context())
+			if err != nil {
+				return fmt.Errorf("discover: resolve endpoint: %w", err)
+			}
+			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 8, 2, ' ', 0)
+			fmt.Fprintln(w, "FIELD\tVALUE")
+			fmt.Fprintf(w, "ENDPOINT\t%s\n", endpoint)
+			fmt.Fprintf(w, "ENV_OVERRIDE\t%s\n", override)
+			return w.Flush()
+		},
+	}
 }
 
 func (a *App) newModelsCmd() *cobra.Command {

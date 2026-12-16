@@ -96,6 +96,7 @@ func TestStubSubcommands(t *testing.T) {
 		"budget":    true, // v1.147.0: real budget report via GetSpentToday
 		"memory":    true, // v1.148.0: real memory inspection via LastN
 		"schedule":  true, // v1.149.0: real scheduler report, global state + per-pipeline cron
+		"discover":  true, // v1.150.0: real endpoint resolution via the I4 chain
 	}
 
 	for _, sub := range root.Commands() {
@@ -1226,6 +1227,122 @@ func TestScheduleCmd_RejectsArgs(t *testing.T) {
 		t.Fatalf("schedule must refuse an argument, got nil error and output %q", out)
 	}
 	if strings.Contains(out, "SCHEDULER") {
+		t.Errorf("a refused invocation must not print the report: %q", out)
+	}
+}
+
+// --- v1.150.0: the discover subcommand resolves the OmniRoute endpoint ------
+
+func runDiscoverCmd(t *testing.T, app *App, extra ...string) (string, string, error) {
+	t.Helper()
+	root := app.newRootCmd()
+	var out, errb bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(&errb)
+	root.SetArgs(append([]string{"discover"}, extra...))
+	err := root.Execute()
+	return out.String(), errb.String(), err
+}
+
+func discoverLines(out string) []string {
+	var l []string
+	for _, ln := range strings.Split(out, "\n") {
+		if n := strings.Join(strings.Fields(ln), " "); n != "" {
+			l = append(l, n)
+		}
+	}
+	return l
+}
+
+// Logger stays nil BY MEASUREMENT: grep found ZERO references to r.logger in
+// discovery.go, and resolveOnce/probeLocalDNS log through the package-global
+// zerolog logger. Building a logger here would install the GLOBAL one, which
+// RULES -> Tests forbids.
+func discoverTestApp(t *testing.T) *App {
+	t.Helper()
+	path := writeMinimalSettings(t)
+	cfg, err := config.Load(context.Background(), path)
+	if err != nil {
+		t.Fatalf("load settings: %v", err)
+	}
+	return &App{Config: cfg}
+}
+
+func TestDiscoverCmd_ReportsEndpointFromEnv(t *testing.T) {
+	app := discoverTestApp(t)
+	t.Setenv("OMNI_ROUTE_URL", "http://127.0.0.1:9999")
+	out, errOut, err := runDiscoverCmd(t, app)
+	if err != nil {
+		t.Fatalf("discover: %v (stderr=%q)", err, errOut)
+	}
+	if strings.Contains(out, "not implemented") {
+		t.Fatalf("discover still prints a placeholder: %q", out)
+	}
+	got := discoverLines(out)
+	want := []string{
+		"FIELD VALUE",
+		"ENDPOINT http://127.0.0.1:9999",
+		"ENV_OVERRIDE set",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("lines = %d, want %d:\n%q", len(got), len(want), got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("line %d = %q, want %q", i, got[i], want[i])
+		}
+	}
+}
+
+// A SECOND distinct value must reach the report: kills an implementation that
+// ignores Resolve and prints a constant endpoint.
+func TestDiscoverCmd_EnvValueFlowsToEndpoint(t *testing.T) {
+	app := discoverTestApp(t)
+	t.Setenv("OMNI_ROUTE_URL", "http://127.0.0.1:8888")
+	out, _, err := runDiscoverCmd(t, app)
+	if err != nil {
+		t.Fatalf("discover: %v", err)
+	}
+	got := discoverLines(out)
+	if len(got) != 3 {
+		t.Fatalf("want 3 lines, got %d:\n%q", len(got), got)
+	}
+	if got[1] != "ENDPOINT http://127.0.0.1:8888" {
+		t.Errorf("endpoint = %q; the env value must reach the report", got[1])
+	}
+}
+
+// DECLARED GAP: with the env unset the Resolver probes omniroute.local for
+// real (bounded at 500ms). lookupHost is unexported, so this package cannot
+// inject it; the assertion pins what BOTH remaining branches guarantee - a
+// scheme'd URL - and the honest unset declaration, not WHICH branch won.
+func TestDiscoverCmd_UnsetEnvDeclaresUnset(t *testing.T) {
+	app := discoverTestApp(t)
+	t.Setenv("OMNI_ROUTE_URL", "")
+	out, errOut, err := runDiscoverCmd(t, app)
+	if err != nil {
+		t.Fatalf("discover: %v (stderr=%q)", err, errOut)
+	}
+	got := discoverLines(out)
+	if len(got) != 3 {
+		t.Fatalf("want 3 lines, got %d:\n%q", len(got), got)
+	}
+	if got[2] != "ENV_OVERRIDE unset" {
+		t.Errorf("override = %q, want unset", got[2])
+	}
+	ep := strings.TrimPrefix(got[1], "ENDPOINT ")
+	if !strings.HasPrefix(ep, "http://") && !strings.HasPrefix(ep, "https://") {
+		t.Errorf("endpoint %q carries no scheme", ep)
+	}
+}
+
+func TestDiscoverCmd_RejectsArgs(t *testing.T) {
+	app := discoverTestApp(t)
+	out, _, err := runDiscoverCmd(t, app, "extra")
+	if err == nil {
+		t.Fatalf("discover must refuse an argument, got nil error and output %q", out)
+	}
+	if strings.Contains(out, "FIELD") {
 		t.Errorf("a refused invocation must not print the report: %q", out)
 	}
 }
