@@ -219,7 +219,50 @@ func (a *App) newDiscoverCmd() *cobra.Command {
 }
 
 func (a *App) newModelsCmd() *cobra.Command {
-	return stub("models", "List available AI models across providers")
+	return &cobra.Command{
+		Use:   "models",
+		Short: "List configured providers and their resolved endpoints",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := cmd.Context()
+			resolver := router.NewResolver(a.Config, a.Logger)
+			chain := a.Config.Routing.FallbackChain()
+			inChain := make(map[string]bool, len(chain))
+			names := make(map[string]bool, len(chain))
+			for _, n := range chain {
+				inChain[n] = true
+				names[n] = true
+			}
+			// The row set is the UNION of the fallback chain and providers.list.
+			// A chain member need not appear in providers.list, and iterating only
+			// the list hid the provider the router actually uses: measured with the
+			// package fixture, providers.list was EMPTY while chain was [omniroute],
+			// so the report printed a header and no rows (G5.1).
+			for _, p := range a.Config.Providers.List() {
+				names[p.Name] = true
+			}
+			var sorted []string
+			for n := range names {
+				sorted = append(sorted, n)
+			}
+			sort.Strings(sorted)
+			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 8, 2, ' ', 0)
+			fmt.Fprintln(w, "PROVIDER\tURL\tIN_CHAIN\tRESOLVED")
+			for _, n := range sorted {
+				url, err := resolver.ResolveProvider(ctx, n)
+				mark, state := "no", "ok"
+				if inChain[n] {
+					mark = "yes"
+				}
+				if err != nil {
+					// Never silent: the cause is shown instead of a fabricated URL.
+					state, url = "error", err.Error()
+				}
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", n, url, mark, state)
+			}
+			return w.Flush()
+		},
+	}
 }
 
 func (a *App) newComboCmd() *cobra.Command {

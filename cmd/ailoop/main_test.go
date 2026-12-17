@@ -97,6 +97,7 @@ func TestStubSubcommands(t *testing.T) {
 		"memory":    true, // v1.148.0: real memory inspection via LastN
 		"schedule":  true, // v1.149.0: real scheduler report, global state + per-pipeline cron
 		"discover":  true, // v1.150.0: real endpoint resolution via the I4 chain
+		"models":    true, // v1.151.0: real provider listing via ResolveProvider
 	}
 
 	for _, sub := range root.Commands() {
@@ -1343,6 +1344,180 @@ func TestDiscoverCmd_RejectsArgs(t *testing.T) {
 		t.Fatalf("discover must refuse an argument, got nil error and output %q", out)
 	}
 	if strings.Contains(out, "FIELD") {
+		t.Errorf("a refused invocation must not print the report: %q", out)
+	}
+}
+
+// --- v1.151.0: the models subcommand lists the chain UNION providers.list -----
+
+func writeModelsSettings(t *testing.T, chainYAML, providersYAML string) string {
+	t.Helper()
+	path := writeMinimalSettings(t)
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read settings: %v", err)
+	}
+	const anchor = "routing:\n  fallback_chain:\n    - omniroute\n"
+	if !strings.Contains(string(b), anchor) {
+		t.Fatalf("the package helper's routing block changed; re-read it")
+	}
+	s := strings.Replace(string(b), anchor, "routing:\n  fallback_chain:\n"+chainYAML, 1)
+	if providersYAML != "" {
+		s = "providers:\n  list:\n" + providersYAML + s
+	}
+	if err := os.WriteFile(path, []byte(s), 0o600); err != nil {
+		t.Fatalf("write settings: %v", err)
+	}
+	return path
+}
+
+// ASSERTS the seeded chain and list length BEFORE running, so a helper that
+// stopped writing them fails loudly instead of silently testing an empty config.
+func modelsTestEnv(t *testing.T, chainYAML, providersYAML string, wantChain []string, wantList int) *App {
+	t.Helper()
+	cfg, err := config.Load(context.Background(), writeModelsSettings(t, chainYAML, providersYAML))
+	if err != nil {
+		t.Fatalf("load settings: %v", err)
+	}
+	got := cfg.Routing.FallbackChain()
+	if len(got) != len(wantChain) {
+		t.Fatalf("chain = %v, want %v", got, wantChain)
+	}
+	for i := range wantChain {
+		if got[i] != wantChain[i] {
+			t.Fatalf("chain = %v, want %v", got, wantChain)
+		}
+	}
+	if n := len(cfg.Providers.List()); n != wantList {
+		t.Fatalf("providers.list = %d, want %d", n, wantList)
+	}
+	return &App{Config: cfg}
+}
+
+func runModelsCmd(t *testing.T, app *App, extra ...string) (string, string, error) {
+	t.Helper()
+	root := app.newRootCmd()
+	var out, errb bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(&errb)
+	root.SetArgs(append([]string{"models"}, extra...))
+	err := root.Execute()
+	return out.String(), errb.String(), err
+}
+
+func modelsLines(out string) []string {
+	var l []string
+	for _, ln := range strings.Split(out, "\n") {
+		if n := strings.Join(strings.Fields(ln), " "); n != "" {
+			l = append(l, n)
+		}
+	}
+	return l
+}
+
+// The UNION clause and the never-silent clause in ONE case: providers.list is
+// EMPTY, so iterating only the list would print no row at all; omniroute must
+// still appear, marked in-chain, with the RESOLUTION CAUSE instead of a URL.
+func TestModelsCmd_ChainMemberListedEvenWhenUnresolvable(t *testing.T) {
+	app := modelsTestEnv(t, "    - omniroute\n", "", []string{"omniroute"}, 0)
+	t.Setenv("AILOOP_OMNIROUTE_URL", "")
+	out, errOut, err := runModelsCmd(t, app)
+	if err != nil {
+		t.Fatalf("models: %v (stderr=%q)", err, errOut)
+	}
+	if strings.Contains(out, "not implemented") {
+		t.Fatalf("models still prints a placeholder: %q", out)
+	}
+	got := modelsLines(out)
+	if len(got) != 2 {
+		t.Fatalf("want header + 1 row, got %d:\n%q", len(got), got)
+	}
+	if got[0] != "PROVIDER URL IN_CHAIN RESOLVED" {
+		t.Errorf("header = %q", got[0])
+	}
+	if !strings.HasPrefix(got[1], "omniroute ") {
+		t.Fatalf("row = %q; the chain member must be listed", got[1])
+	}
+	if !strings.HasSuffix(got[1], " yes error") {
+		t.Errorf("row = %q, want in-chain yes and resolved error", got[1])
+	}
+	if !strings.Contains(got[1], "not found in config") {
+		t.Errorf("row = %q must NAME the resolution cause, never a fabricated URL", got[1])
+	}
+}
+
+// IN_CHAIN discrimination AND the sort: the YAML lists zeta FIRST, so list order
+// is the REVERSE of the required order, and only alpha is in the chain.
+func TestModelsCmd_InChainAndSort(t *testing.T) {
+	prov := "    - name: zeta\n      base_url: http://z.test\n" +
+		"    - name: alpha\n      base_url: http://a.test\n"
+	app := modelsTestEnv(t, "    - alpha\n", prov, []string{"alpha"}, 2)
+	t.Setenv("AILOOP_ALPHA_URL", "")
+	t.Setenv("AILOOP_ZETA_URL", "")
+	out, _, err := runModelsCmd(t, app)
+	if err != nil {
+		t.Fatalf("models: %v", err)
+	}
+	got := modelsLines(out)
+	want := []string{
+		"PROVIDER URL IN_CHAIN RESOLVED",
+		"alpha http://a.test yes ok",
+		"zeta http://z.test no ok",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("lines = %d, want %d:\n%q", len(got), len(want), got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("line %d = %q, want %q", i, got[i], want[i])
+		}
+	}
+}
+
+// Proves the URL comes from ResolveProvider and NOT from p.BaseURL: the env
+// override wins inside the Resolver, so a mutant printing the struct field dies.
+func TestModelsCmd_EnvOverrideReachesTheURL(t *testing.T) {
+	prov := "    - name: alpha\n      base_url: http://from-config.test\n"
+	app := modelsTestEnv(t, "    - alpha\n", prov, []string{"alpha"}, 1)
+	t.Setenv("AILOOP_ALPHA_URL", "http://from-env.test")
+	out, _, err := runModelsCmd(t, app)
+	if err != nil {
+		t.Fatalf("models: %v", err)
+	}
+	got := modelsLines(out)
+	if len(got) != 2 {
+		t.Fatalf("want header + 1 row, got %d:\n%q", len(got), got)
+	}
+	if got[1] != "alpha http://from-env.test yes ok" {
+		t.Errorf("row = %q; the env override must reach the report", got[1])
+	}
+}
+
+// Branch 3 of ResolveProvider (well-known default): no config entry, no env.
+// Without this case a mutant that marks every non-config URL as error survives.
+func TestModelsCmd_WellKnownDefaultResolves(t *testing.T) {
+	app := modelsTestEnv(t, "    - openai\n", "", []string{"openai"}, 0)
+	t.Setenv("AILOOP_OPENAI_URL", "")
+	out, errOut, err := runModelsCmd(t, app)
+	if err != nil {
+		t.Fatalf("models: %v (stderr=%q)", err, errOut)
+	}
+	got := modelsLines(out)
+	if len(got) != 2 {
+		t.Fatalf("want header + 1 row, got %d:\n%q", len(got), got)
+	}
+	if got[1] != "openai https://api.openai.com/v1 yes ok" {
+		t.Errorf("row = %q, want the well-known default resolved ok", got[1])
+	}
+}
+
+func TestModelsCmd_RejectsArgs(t *testing.T) {
+	app := modelsTestEnv(t, "    - omniroute\n", "", []string{"omniroute"}, 0)
+	out, _, err := runModelsCmd(t, app, "extra")
+	if err == nil {
+		t.Fatalf("models must refuse an argument, got nil error and output %q", out)
+	}
+	if strings.Contains(out, "PROVIDER") {
 		t.Errorf("a refused invocation must not print the report: %q", out)
 	}
 }
