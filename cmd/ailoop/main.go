@@ -266,7 +266,60 @@ func (a *App) newModelsCmd() *cobra.Command {
 }
 
 func (a *App) newComboCmd() *cobra.Command {
-	return stub("combo", "Run a multi-stage combination pipeline")
+	return &cobra.Command{
+		Use:   "combo",
+		Short: "Show the model alias and fallbacks each pipeline declares (cannot tell a combo from a plain model; only OmniRoute knows)",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := cmd.Context()
+			dir := a.Config.Paths.PipelinesDir
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				if os.IsNotExist(err) {
+					fmt.Fprintln(cmd.OutOrStdout(), "No pipelines found.")
+					return nil
+				}
+				return fmt.Errorf("combo: read dir %q: %w", dir, err)
+			}
+			type row struct{ name, preferred, fallbacks string }
+			var rows []row
+			for _, entry := range entries {
+				if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".yaml") {
+					continue
+				}
+				name := strings.TrimSuffix(entry.Name(), ".yaml")
+				// Defense in depth: ReadDir yields basenames, never a caller path.
+				if !cliPipelineNameRegex.MatchString(name) {
+					fmt.Fprintf(cmd.ErrOrStderr(), "combo: skipping %q: invalid pipeline name\n", entry.Name())
+					continue
+				}
+				p, err := engine.LoadPipeline(ctx, filepath.Join(dir, name+".yaml"))
+				if err != nil {
+					fmt.Fprintf(cmd.ErrOrStderr(), "combo: skipping %q: %v\n", entry.Name(), err)
+					continue
+				}
+				preferred, fallbacks := p.Model.Preferred, strings.Join(p.Model.Fallbacks, ", ")
+				if preferred == "" {
+					preferred = "-"
+				}
+				if fallbacks == "" {
+					fallbacks = "-"
+				}
+				rows = append(rows, row{name: p.Name, preferred: preferred, fallbacks: fallbacks})
+			}
+			if len(rows) == 0 {
+				fmt.Fprintln(cmd.OutOrStdout(), "No pipelines found.")
+				return nil
+			}
+			sort.Slice(rows, func(i, j int) bool { return rows[i].name < rows[j].name })
+			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 8, 2, ' ', 0)
+			fmt.Fprintln(w, "PIPELINE\tPREFERRED\tFALLBACKS")
+			for _, r := range rows {
+				fmt.Fprintf(w, "%s\t%s\t%s\n", r.name, r.preferred, r.fallbacks)
+			}
+			return w.Flush()
+		},
+	}
 }
 
 func (a *App) newPipelinesCmd() *cobra.Command {

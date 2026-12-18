@@ -98,6 +98,7 @@ func TestStubSubcommands(t *testing.T) {
 		"schedule":  true, // v1.149.0: real scheduler report, global state + per-pipeline cron
 		"discover":  true, // v1.150.0: real endpoint resolution via the I4 chain
 		"models":    true, // v1.151.0: real provider listing via ResolveProvider
+		"combo":     true, // v1.152.0: real model/fallback view per pipeline
 	}
 
 	for _, sub := range root.Commands() {
@@ -1518,6 +1519,133 @@ func TestModelsCmd_RejectsArgs(t *testing.T) {
 		t.Fatalf("models must refuse an argument, got nil error and output %q", out)
 	}
 	if strings.Contains(out, "PROVIDER") {
+		t.Errorf("a refused invocation must not print the report: %q", out)
+	}
+}
+
+// --- v1.152.0: the combo subcommand shows the model each pipeline declares ----
+
+const comboStages = "stages:\n  - id: s1\n    action: generate\n"
+
+func runComboCmd(t *testing.T, app *App, extra ...string) (string, string, error) {
+	t.Helper()
+	root := app.newRootCmd()
+	var out, errb bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(&errb)
+	root.SetArgs(append([]string{"combo"}, extra...))
+	err := root.Execute()
+	return out.String(), errb.String(), err
+}
+
+func comboLines(out string) []string {
+	var l []string
+	for _, ln := range strings.Split(out, "\n") {
+		if n := strings.Join(strings.Fields(ln), " "); n != "" {
+			l = append(l, n)
+		}
+	}
+	return l
+}
+
+func assertComboLines(t *testing.T, got, want []string) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("lines = %d, want %d:\n%q", len(got), len(want), got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("line %d = %q, want %q", i, got[i], want[i])
+		}
+	}
+}
+
+// a_file.yaml declares zeta and z_file.yaml declares alpha: os.ReadDir order is
+// the REVERSE of the required order, so only a real sort by the declared name
+// puts alpha first. Rows are compared WHOLE after whitespace normalisation.
+func TestComboCmd_ListsPreferredAndFallbacks(t *testing.T) {
+	app, dir := pipelinesTestEnv(t)
+	seedPipeline(t, dir, "a_file.yaml", "name: zeta\nmodel:\n  preferred: zeta-alias\n  fallbacks:\n    - x/one:free\n"+comboStages)
+	seedPipeline(t, dir, "z_file.yaml", "name: alpha\nmodel:\n  preferred: loop-writer\n  fallbacks:\n    - google/gemma-4-31b-it:free\n    - meta-llama/llama-3.3-70b-instruct:free\n"+comboStages)
+	out, errOut, err := runComboCmd(t, app)
+	if err != nil {
+		t.Fatalf("combo: %v (stderr=%q)", err, errOut)
+	}
+	assertComboLines(t, comboLines(out), []string{
+		"PIPELINE PREFERRED FALLBACKS",
+		"alpha loop-writer google/gemma-4-31b-it:free, meta-llama/llama-3.3-70b-instruct:free",
+		"zeta zeta-alias x/one:free",
+	})
+}
+
+// An empty column is a dash, never a blank cell that the table would swallow.
+func TestComboCmd_EmptyColumnsShowDash(t *testing.T) {
+	app, dir := pipelinesTestEnv(t)
+	seedPipeline(t, dir, "solo.yaml", "name: solo\nmodel:\n  preferred: loop-writer\n"+comboStages)
+	seedPipeline(t, dir, "bare.yaml", "name: bare\n"+comboStages)
+	out, errOut, err := runComboCmd(t, app)
+	if err != nil {
+		t.Fatalf("combo: %v (stderr=%q)", err, errOut)
+	}
+	assertComboLines(t, comboLines(out), []string{
+		"PIPELINE PREFERRED FALLBACKS",
+		"bare - -",
+		"solo loop-writer -",
+	})
+}
+
+func TestComboCmd_EmptyDir(t *testing.T) {
+	app, dir := pipelinesTestEnv(t)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	out, errOut, err := runComboCmd(t, app)
+	if err != nil {
+		t.Fatalf("combo: %v (stderr=%q)", err, errOut)
+	}
+	if strings.TrimSpace(out) != "No pipelines found." {
+		t.Errorf("out = %q, want the empty message and no table", out)
+	}
+}
+
+func TestComboCmd_AbsentDir(t *testing.T) {
+	app, dir := pipelinesTestEnv(t)
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+	out, errOut, err := runComboCmd(t, app)
+	if err != nil {
+		t.Fatalf("combo on an absent dir must exit 0, got %v (stderr=%q)", err, errOut)
+	}
+	if strings.TrimSpace(out) != "No pipelines found." {
+		t.Errorf("out = %q, want the empty message and no table", out)
+	}
+}
+
+func TestComboCmd_SkipsInvalidYAML(t *testing.T) {
+	app, dir := pipelinesTestEnv(t)
+	seedPipeline(t, dir, "good.yaml", "name: good\nmodel:\n  preferred: good-alias\n"+comboStages)
+	seedPipeline(t, dir, "broken.yaml", "name: broken\n  bad: [\n")
+	out, errOut, err := runComboCmd(t, app)
+	if err != nil {
+		t.Fatalf("combo: %v", err)
+	}
+	assertComboLines(t, comboLines(out), []string{
+		"PIPELINE PREFERRED FALLBACKS",
+		"good good-alias -",
+	})
+	if !strings.Contains(errOut, "broken.yaml") {
+		t.Errorf("stderr = %q, must NAME the skipped file", errOut)
+	}
+}
+
+func TestComboCmd_RejectsArgs(t *testing.T) {
+	app, _ := pipelinesTestEnv(t)
+	out, _, err := runComboCmd(t, app, "extra")
+	if err == nil {
+		t.Fatalf("combo must refuse an argument, got nil error and output %q", out)
+	}
+	if strings.Contains(out, "PIPELINE") {
 		t.Errorf("a refused invocation must not print the report: %q", out)
 	}
 }
