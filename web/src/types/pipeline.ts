@@ -66,6 +66,7 @@ export interface ScheduledPipeline {
 }
 
 export interface ScheduleStatus {
+  enabled: boolean
   timezone: string
   pipelines: ScheduledPipeline[]
 }

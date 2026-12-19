@@ -19,6 +19,7 @@ import { ConsoleSidebar, ROUTE_TITLES } from './components/ConsoleSidebar'
 import { useHashRoute } from './hooks/useHashRoute'
 import RunInspector from './components/RunInspector'
 import PipelineDetailArea from './components/PipelineDetailArea'
+import ScheduleArea from './components/ScheduleArea'
 import SecretsPanel from './components/SecretsPanel'
 import SettingsPanel from './components/SettingsPanel'
 
@@ -280,7 +281,7 @@ function App() {
 
           {route === 'schedule' && (
             status === 'ok'
-              ? <CronJobManager />
+              ? <ScheduleArea />
               : <div className="empty-state">
                   <h2 className="empty-state-title">Schedule unavailable</h2>
                   <p>The backend must be connected to read the scheduler state.</p>

@@ -377,6 +377,7 @@ func (h *handlers) getBudget(w http.ResponseWriter, r *http.Request) {
 
 // scheduleStatusResponse is the JSON response for GET /api/v1/schedule/status.
 type scheduleStatusResponse struct {
+	Enabled   bool                          `json:"enabled"`
 	Timezone  string                        `json:"timezone"`
 	Pipelines []scheduler.ScheduledPipeline `json:"pipelines"`
 }
@@ -394,6 +395,7 @@ func (h *handlers) getScheduleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, scheduleStatusResponse{
+		Enabled:   h.cfg.Scheduler.Enabled,
 		Timezone:  h.cfg.Scheduler.Timezone,
 		Pipelines: pipelines,
 	})

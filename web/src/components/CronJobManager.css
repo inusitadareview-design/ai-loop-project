@@ -238,3 +238,10 @@
 }
 
 /* .btn--small is defined once in App.css — the local duplicate was removed. */
+
+/* P5: blocked state when scheduler is globally off */
+.cron-manager-blocked {
+  color: var(--color-warning);
+  font-weight: 600;
+  font-size: var(--font-size-sm);
+}
