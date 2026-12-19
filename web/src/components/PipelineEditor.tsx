@@ -21,7 +21,7 @@ const ACTION_OPTIONS = ['generate', 'self_review', 'http_post', 'web_fetch', 'gi
 // action and drops it on interaction (P2). They stay unselectable until
 // 21f-p2 adds their config fields, so no invalid pipeline can be created.
 
-const EDITABLE_ACTIONS: readonly string[] = ['generate', 'self_review', 'http_post']
+const EDITABLE_ACTIONS: readonly string[] = ['generate', 'self_review', 'http_post', 'web_fetch', 'git_publish']
 
 const DEFAULT_STAGE: Stage = {
   id: '',
@@ -32,6 +32,7 @@ const DEFAULT_STAGE: Stage = {
   output_key: '',
   criteria: [],
   endpoint_env: '',
+  config: {},
 }
 
 const DEFAULT_PIPELINE: Pipeline = {
@@ -103,6 +104,19 @@ export default function PipelineEditor({ pipeline, onClose, onSaved }: PipelineE
     setForm((prev) => {
       const stages = [...prev.stages]
       stages[index] = { ...stages[index], [field]: value }
+      return { ...prev, stages }
+    })
+  }, [])
+
+  const updateStageConfig = useCallback((index: number, key: string, value: unknown) => {
+    setForm((prev) => {
+      const stages = [...prev.stages]
+      const cfg = { ...(stages[index].config ?? {}), [key]: value }
+      // Remove empty/null values to keep YAML clean
+      if (value === '' || value === null || value === undefined) {
+        delete cfg[key]
+      }
+      stages[index] = { ...stages[index], config: cfg }
       return { ...prev, stages }
     })
   }, [])
@@ -513,6 +527,132 @@ export default function PipelineEditor({ pipeline, onClose, onSaved }: PipelineE
                         />
                         <small className="form-help">Environment variable containing the webhook URL (G2.1).</small>
                         </div>
+                    )}
+
+                    {stage.action === 'web_fetch' && (
+                        <>
+                        <div className="form-field">
+                            <label htmlFor="cfg-urls">RSS Feed URLs (one per line)</label>
+                            <textarea id="cfg-urls"
+                                rows={4}
+                                value={((stage.config?.urls as string[]) ?? []).join('\n')}
+                                onChange={(e) => updateStageConfig(i, 'urls', e.target.value.split('\n').map(s => s.trim()).filter(Boolean))}
+                                placeholder="https://example.com/rss"
+                            />
+                        </div>
+                        <div className="form-field-row form-field-row--two-col">
+                            <div className="form-field">
+                            <label htmlFor="cfg-max-items">Max items</label>
+                            <input id="cfg-max-items" type="number" min={1} value={(stage.config?.max_items as number) ?? 6}
+                                onChange={(e) => updateStageConfig(i, 'max_items', parseInt(e.target.value) || 0)} />
+                            </div>
+                            <div className="form-field">
+                            <label htmlFor="cfg-max-age">Max age (hours)</label>
+                            <input id="cfg-max-age" type="number" min={0} value={(stage.config?.max_age_hours as number) ?? 24}
+                                onChange={(e) => updateStageConfig(i, 'max_age_hours', parseInt(e.target.value) || 0)} />
+                            </div>
+                        </div>
+                        <div className="form-field-row form-field-row--two-col">
+                            <div className="form-field">
+                            <label htmlFor="cfg-timeout">Timeout (seconds)</label>
+                            <input id="cfg-timeout" type="number" min={1} value={(stage.config?.timeout_seconds as number) ?? 30}
+                                onChange={(e) => updateStageConfig(i, 'timeout_seconds', parseInt(e.target.value) || 0)} />
+                            </div>
+                            <div className="form-field">
+                            <label htmlFor="cfg-max-desc">Max description chars</label>
+                            <input id="cfg-max-desc" type="number" min={0} value={(stage.config?.max_description_chars as number) ?? 1200}
+                                onChange={(e) => updateStageConfig(i, 'max_description_chars', parseInt(e.target.value) || 0)} />
+                            </div>
+                        </div>
+                        <div className="form-field">
+                            <label htmlFor="cfg-max-content">Max content:encoded chars</label>
+                            <input id="cfg-max-content" type="number" min={0} value={(stage.config?.max_content_encoded_chars as number) ?? 2000}
+                                onChange={(e) => updateStageConfig(i, 'max_content_encoded_chars', parseInt(e.target.value) || 0)} />
+                        </div>
+                        </>
+                    )}
+
+                    {stage.action === 'generate' && (
+                        <>
+                        <div className="form-field-row form-field-row--two-col">
+                            <div className="form-field">
+                            <label htmlFor="cfg-min-words">Min words</label>
+                            <input id="cfg-min-words" type="number" min={0} value={((stage.config?.output_contract as any)?.min_words as number) ?? 0}
+                                onChange={(e) => updateStageConfig(i, 'output_contract', { ...(stage.config?.output_contract as any), min_words: parseInt(e.target.value) || 0 })} />
+                            </div>
+                            <div className="form-field">
+                            <label htmlFor="cfg-max-words">Max words</label>
+                            <input id="cfg-max-words" type="number" min={0} value={((stage.config?.output_contract as any)?.max_words as number) ?? 0}
+                                onChange={(e) => updateStageConfig(i, 'output_contract', { ...(stage.config?.output_contract as any), max_words: parseInt(e.target.value) || 0 })} />
+                            </div>
+                        </div>
+                        <div className="form-field-row form-field-row--two-col">
+                            <div className="form-field">
+                            <label htmlFor="cfg-tldr">TL;DR bullets</label>
+                            <input id="cfg-tldr" type="number" min={0} value={((stage.config?.output_contract as any)?.tldr_bullets as number) ?? 0}
+                                onChange={(e) => updateStageConfig(i, 'output_contract', { ...(stage.config?.output_contract as any), tldr_bullets: parseInt(e.target.value) || 0 })} />
+                            </div>
+                            <div className="form-field">
+                            <label htmlFor="cfg-min-paras">Min paragraphs/section</label>
+                            <input id="cfg-min-paras" type="number" min={0} value={((stage.config?.output_contract as any)?.min_paragraphs_per_section as number) ?? 0}
+                                onChange={(e) => updateStageConfig(i, 'output_contract', { ...(stage.config?.output_contract as any), min_paragraphs_per_section: parseInt(e.target.value) || 0 })} />
+                            </div>
+                        </div>
+                        <div className="form-field">
+                            <label htmlFor="cfg-req-sections">Required sections (one per line)</label>
+                            <textarea id="cfg-req-sections" rows={3}
+                                value={((stage.config?.output_contract as any)?.required_sections as string[] ?? []).join('\n')}
+                                onChange={(e) => updateStageConfig(i, 'output_contract', { ...(stage.config?.output_contract as any), required_sections: e.target.value.split('\n').map(s => s.trim()).filter(Boolean) })}
+                                placeholder={"## TL;DR\n## O que aconteceu"}
+                            />
+                        </div>
+                        </>
+                    )}
+
+                    {stage.action === 'git_publish' && (
+                        <>
+                        <div className="form-field-row form-field-row--two-col">
+                            <div className="form-field">
+                            <label htmlFor="cfg-repo">Repository (owner/name)</label>
+                            <input id="cfg-repo" type="text" value={(stage.config?.repo as string) ?? ''}
+                                onChange={(e) => updateStageConfig(i, 'repo', e.target.value)}
+                                placeholder="owner/repo" />
+                            </div>
+                            <div className="form-field">
+                            <label htmlFor="cfg-base-branch">Base branch</label>
+                            <input id="cfg-base-branch" type="text" value={(stage.config?.base_branch as string) ?? 'main'}
+                                onChange={(e) => updateStageConfig(i, 'base_branch', e.target.value)}
+                                placeholder="main" />
+                            </div>
+                        </div>
+                        <div className="form-field-row form-field-row--two-col">
+                            <div className="form-field">
+                            <label htmlFor="cfg-branch-prefix">Branch prefix</label>
+                            <input id="cfg-branch-prefix" type="text" value={(stage.config?.branch_prefix as string) ?? ''}
+                                onChange={(e) => updateStageConfig(i, 'branch_prefix', e.target.value)}
+                                placeholder="ailoop/" />
+                            </div>
+                            <div className="form-field">
+                            <label htmlFor="cfg-file-path">File path template</label>
+                            <input id="cfg-file-path" type="text" value={(stage.config?.file_path as string) ?? ''}
+                                onChange={(e) => updateStageConfig(i, 'file_path', e.target.value)}
+                                placeholder="src/content/noticias/{{.Slug}}/index.md" />
+                            </div>
+                        </div>
+                        <div className="form-field">
+                            <label htmlFor="cfg-labels">Labels (comma-separated)</label>
+                            <input id="cfg-labels" type="text" value={((stage.config?.labels as string[]) ?? []).join(', ')}
+                                onChange={(e) => updateStageConfig(i, 'labels', e.target.value.split(',').map(s => s.trim()).filter(Boolean))}
+                                placeholder="ai-draft, noticia" />
+                        </div>
+                        <div className="form-field">
+                            <label htmlFor="cfg-pat-env">PAT env var name</label>
+                            <input id="cfg-pat-env" type="text" value={(stage.config?.pat_env as string) ?? ''}
+                                onChange={(e) => updateStageConfig(i, 'pat_env', e.target.value)}
+                                placeholder="AILOOP_GITHUB_PAT" />
+                            <small className="form-help">Environment variable NAME only — never the token value (G2.1/G2.6).</small>
+                        </div>
+                        </>
                     )}
                     </div>
                 ))}
