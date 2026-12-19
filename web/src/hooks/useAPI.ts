@@ -59,6 +59,10 @@ export function useAPI() {
     return fetchJSON('/api/v1/pipelines')
   }, [])
 
+  const getPipeline = useCallback(async (name: string): Promise<import('../types/pipeline').Pipeline> => {
+    return fetchJSON(`/api/v1/pipelines/${encodeURIComponent(name)}`)
+  }, [])
+
   const runPipeline = useCallback(async (name: string): Promise<PipelineResult> => {
     return fetchJSON(`/api/v1/pipelines/${name}/run`, { method: 'POST' })
   }, [])
@@ -160,6 +164,7 @@ export function useAPI() {
 
   return {
     listPipelines,
+    getPipeline,
     runPipeline,
     resetPipelineFailures,
     getPipelineMemory,

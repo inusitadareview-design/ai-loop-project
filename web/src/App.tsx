@@ -18,6 +18,7 @@ import ActivityFeed from './components/ActivityFeed'
 import { ConsoleSidebar, ROUTE_TITLES } from './components/ConsoleSidebar'
 import { useHashRoute } from './hooks/useHashRoute'
 import RunInspector from './components/RunInspector'
+import PipelineDetailArea from './components/PipelineDetailArea'
 import SecretsPanel from './components/SecretsPanel'
 import SettingsPanel from './components/SettingsPanel'
 
@@ -260,9 +261,12 @@ function App() {
           {route === 'pipelines' && (
             <>
               {errorMessage}
-              {pipelineToolbar}
-              {pipelineEmpty}
-              {pipelineGrid}
+              <PipelineDetailArea
+                pipelines={pipelines}
+                onUpdate={fetchPipelines}
+                onViewMemory={(name: string) => { setViewerPipeline(name) }}
+                onEdit={handleEditPipeline}
+              />
             </>
           )}
 
