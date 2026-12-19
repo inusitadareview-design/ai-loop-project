@@ -373,6 +373,21 @@ func (h *handlers) getBudget(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+
+// getBudgetBreakdown returns the cost breakdown by pipeline, stage and provider
+// for today's http_call_cost events. Used by the budget area to show where
+// money is being spent.
+func (h *handlers) getBudgetBreakdown(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	breakdown, err := h.memory.GetCostBreakdown(ctx)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError,
+			fmt.Errorf("api: cost breakdown: %w", err))
+		return
+	}
+	writeJSON(w, http.StatusOK, breakdown)
+}
+
 // --- Schedule Management ----------------------------------------------
 
 // scheduleStatusResponse is the JSON response for GET /api/v1/schedule/status.

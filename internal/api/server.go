@@ -144,6 +144,7 @@ func NewServer(
 
 		// Budget
 		r.Get("/budget", h.getBudget)
+		r.Get("/budget/breakdown", h.getBudgetBreakdown)
 
 		// Secrets — write-only; responses carry names, never values (G2.1/G2.5)
 		r.Get("/secrets", h.getSecrets)

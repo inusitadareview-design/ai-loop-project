@@ -9,6 +9,7 @@ import DraftReview, { type Draft } from './components/DraftReview'
 import { ToastContainer, type ToastData } from './components/Toast'
 import { useAPI } from './hooks/useAPI'
 import BudgetCard from './components/BudgetCard'
+import BudgetHistoryArea from './components/BudgetHistoryArea'
 import PipelineEditor from './components/PipelineEditor'
 import type { Pipeline } from './types/pipeline'
 import CronJobManager from './components/CronJobManager'
@@ -288,7 +289,7 @@ function App() {
                 </div>
           )}
 
-          {route === 'budget' && <BudgetCard />}
+          {route === 'budget' && <BudgetHistoryArea />}
 
           {route === 'settings' && <SettingsPanel />}
           {route === 'settings' && <SecretsPanel />}

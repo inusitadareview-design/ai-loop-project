@@ -29,6 +29,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -645,6 +646,135 @@ func (s *Store) readEventsFile(path string) ([]Event, error) {
 }
 
 // GetSpentToday returns the total spent_usd across all pipelines for today (UTC).
+
+// CostBreakdownEntry is one row of the cost breakdown aggregation.
+type CostBreakdownEntry struct {
+	Key   string  `json:"key"`
+	Cost  float64 `json:"cost_usd"`
+	Count int     `json:"count"`
+}
+
+// CostBreakdown holds the aggregated cost data across three dimensions.
+type CostBreakdown struct {
+	ByPipeline []CostBreakdownEntry `json:"by_pipeline"`
+	ByStage    []CostBreakdownEntry `json:"by_stage"`
+	ByProvider []CostBreakdownEntry `json:"by_provider"`
+	Total      float64              `json:"total_usd"`
+	EventCount int                  `json:"event_count"`
+}
+
+// GetCostBreakdown aggregates http_call_cost events for today (UTC)
+// across all pipelines, grouped by pipeline, stage and provider.
+func (s *Store) GetCostBreakdown(ctx context.Context) (*CostBreakdown, error) {
+	if s == nil {
+		return nil, errors.New("memory: nil Store")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("memory: %w", err)
+	}
+
+	now := time.Now().UTC()
+	start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	end := start.Add(24 * time.Hour)
+
+	entries, err := os.ReadDir(s.basePath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return &CostBreakdown{}, nil
+		}
+		return nil, fmt.Errorf("memory: read dir: %w", err)
+	}
+
+	pipelineCosts := make(map[string]float64)
+	pipelineCounts := make(map[string]int)
+	stageCosts := make(map[string]float64)
+	stageCounts := make(map[string]int)
+	providerCosts := make(map[string]float64)
+	providerCounts := make(map[string]int)
+	var total float64
+	var eventCount int
+
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".events.jsonl") {
+			continue
+		}
+		path := filepath.Join(s.basePath, entry.Name())
+		f, err := os.Open(path)
+		if err != nil {
+			continue
+		}
+		scanner := bufio.NewScanner(f)
+		const maxLineBytes = 1 << 20
+		buf := make([]byte, 0, 64*1024)
+		scanner.Buffer(buf, maxLineBytes)
+		for scanner.Scan() {
+			line := scanner.Bytes()
+			if len(line) == 0 {
+				continue
+			}
+			var ev struct {
+				Timestamp  int64                  `json:"timestamp"`
+				Type       string                 `json:"type"`
+				PipelineID string                 `json:"pipeline_id"`
+				StageID    string                 `json:"stage_id"`
+				Data       map[string]interface{} `json:"data,omitempty"`
+			}
+			if err := json.Unmarshal(line, &ev); err != nil {
+				continue
+			}
+			if ev.Type != "http_call_cost" {
+				continue
+			}
+			eventTime := time.Unix(ev.Timestamp, 0).UTC()
+			if eventTime.Before(start) || !eventTime.Before(end) {
+				continue
+			}
+			cost, ok := ev.Data["cost_usd"].(float64)
+			if !ok {
+				continue
+			}
+			total += cost
+			eventCount++
+			if ev.PipelineID != "" {
+				pipelineCosts[ev.PipelineID] += cost
+				pipelineCounts[ev.PipelineID]++
+			}
+			stageID := ev.StageID
+			if stageID == "" {
+				if sid, ok := ev.Data["stage_id"].(string); ok {
+					stageID = sid
+				}
+			}
+			if stageID != "" {
+				stageCosts[stageID] += cost
+				stageCounts[stageID]++
+			}
+			if provider, ok := ev.Data["provider"].(string); ok && provider != "" {
+				providerCosts[provider] += cost
+				providerCounts[provider]++
+			}
+		}
+		f.Close()
+	}
+
+	toEntries := func(costs map[string]float64, counts map[string]int) []CostBreakdownEntry {
+		result := make([]CostBreakdownEntry, 0, len(costs))
+		for k, c := range costs {
+			result = append(result, CostBreakdownEntry{Key: k, Cost: c, Count: counts[k]})
+		}
+		sort.Slice(result, func(i, j int) bool { return result[i].Cost > result[j].Cost })
+		return result
+	}
+
+	return &CostBreakdown{
+		ByPipeline: toEntries(pipelineCosts, pipelineCounts),
+		ByStage:    toEntries(stageCosts, stageCounts),
+		ByProvider: toEntries(providerCosts, providerCounts),
+		Total:      total,
+		EventCount: eventCount,
+	}, nil
+}
+
 // Results are cached in memory for 60 seconds to avoid scanning all files
 // on every budget check (G1.1 optimization).
 func (s *Store) GetSpentToday(ctx context.Context) (float64, error) {
