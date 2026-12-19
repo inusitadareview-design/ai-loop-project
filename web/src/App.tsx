@@ -9,6 +9,7 @@ import DraftReview, { type Draft } from './components/DraftReview'
 import { ToastContainer, type ToastData } from './components/Toast'
 import { useAPI } from './hooks/useAPI'
 import BudgetCard from './components/BudgetCard'
+import DashboardKPIs from './components/DashboardKPIs'
 import BudgetHistoryArea from './components/BudgetHistoryArea'
 import PipelineEditor from './components/PipelineEditor'
 import type { Pipeline } from './types/pipeline'
@@ -35,6 +36,8 @@ function App() {
   const [liveEvents, setLiveEvents] = useState<WSEvent[]>([])
   const [draftRefresh, setDraftRefresh] = useState(0)
   const [reviewDraft, setReviewDraft] = useState<Draft | null>(null)
+  const [kpiSchedulerEnabled, setKpiSchedulerEnabled] = useState(false)
+  const [kpiDraftCount, setKpiDraftCount] = useState(0)
   const [toasts, setToasts] = useState<ToastData[]>([])
   const { listPipelines } = useAPI()
   const [editorMode, setEditorMode] = useState<'closed' | 'create' | 'edit'>('closed')
@@ -146,6 +149,29 @@ function App() {
     fetchPipelines()
   }, [fetchPipelines])
 
+  // Fetch KPI data for dashboard
+  useEffect(() => {
+    const fetchKPIs = async () => {
+      try {
+        const [scheduleRes, draftsRes] = await Promise.allSettled([
+          fetch('/api/v1/schedule/status'),
+          fetch('/api/v1/drafts'),
+        ])
+        if (scheduleRes.status === 'fulfilled' && scheduleRes.value.ok) {
+          const s = await scheduleRes.value.json()
+          setKpiSchedulerEnabled(s.enabled ?? false)
+        }
+        if (draftsRes.status === 'fulfilled' && draftsRes.value.ok) {
+          const d = await draftsRes.value.json()
+          setKpiDraftCount(Array.isArray(d) ? d.length : 0)
+        }
+      } catch { /* KPIs are best-effort */ }
+    }
+    fetchKPIs()
+    const interval = setInterval(fetchKPIs, 30_000)
+    return () => clearInterval(interval)
+  }, [])
+
   const pipelineCountLabel =
     pipelines.length === 1 ? '1 pipeline' : `${pipelines.length} pipelines`
 
@@ -249,6 +275,12 @@ function App() {
         <div className={route === 'dashboard' ? 'app console-content console-content--dashboard' : 'app console-content'}>
           {route === 'dashboard' && (
             <>
+              <DashboardKPIs
+                pipelines={pipelines}
+                liveEvents={liveEvents}
+                schedulerEnabled={kpiSchedulerEnabled}
+                draftCount={kpiDraftCount}
+              />
               <BudgetCard />
               <DraftList onOpenDraft={setReviewDraft} refreshSignal={draftRefresh} />
               <ActivityFeed events={liveEvents} />
