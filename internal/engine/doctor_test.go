@@ -204,3 +204,82 @@ func TestValidatePlan(t *testing.T) {
 		})
 	}
 }
+
+// === Testes do 20b — correções do REJECT v1.164.0 ===
+
+func TestTestModelHealth_400IsUnhealthy(t *testing.T) {
+	// 400 significa modelo inválido/inexistente — NÃO é "reachable but rejected",
+	// é um modelo que não pode ser usado. Deve ser tratado como unhealthy.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		w.Write([]byte(`{"error":"invalid model"}`))
+	}))
+	defer server.Close()
+
+	client := NewOmniRouteClient(server.URL, "test-key")
+	healthy, err := client.TestModelHealth(context.Background(), "invalid-model")
+	if err != nil {
+		t.Fatalf("TestModelHealth failed: %v", err)
+	}
+	if healthy {
+		t.Error("expected 400 to be unhealthy, got healthy")
+	}
+}
+
+func TestTestModelHealth_RateLimitOnlyOnSuccess(t *testing.T) {
+	// Rate limit deve ser atualizado APENAS após request bem-sucedido.
+	// Um request que falha (unhealthy) NÃO deve consumir a janela de 1 min.
+	callCount := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		callCount++
+		w.WriteHeader(http.StatusBadRequest) // unhealthy response
+	}))
+	defer server.Close()
+
+	client := NewOmniRouteClient(server.URL, "test-key")
+
+	// Primeira chamada falha (unhealthy) — NÃO deve atualizar rate limit
+	_, _ = client.TestModelHealth(context.Background(), "test-model")
+
+	// Segunda chamada NÃO deve ser rate-limited porque a primeira falhou
+	_, _ = client.TestModelHealth(context.Background(), "test-model")
+
+	if callCount != 2 {
+		t.Errorf("expected 2 HTTP calls (no rate limit on failure), got %d", callCount)
+	}
+}
+
+func TestValidatePlan_WriteOpRequiresHuman(t *testing.T) {
+	// G3.2: operações de escrita (remove_from_combo, add_to_combo) exigem RequiresHuman=true.
+	// Um plano com write-op e RequiresHuman=false deve ser rejeitado.
+
+	// Caso 1: write op SEM RequiresHuman — deve FALHAR
+	planNoHuman := &DoctorPlan{
+		Operations:    []DoctorOperation{OpRemoveFromCombo},
+		RequiresHuman: false,
+	}
+	err := ValidatePlan(planNoHuman)
+	if err == nil {
+		t.Error("expected error for write op without RequiresHuman, got nil")
+	}
+
+	// Caso 2: write op COM RequiresHuman — deve PASSAR
+	planWithHuman := &DoctorPlan{
+		Operations:    []DoctorOperation{OpRemoveFromCombo},
+		RequiresHuman: true,
+	}
+	err = ValidatePlan(planWithHuman)
+	if err != nil {
+		t.Errorf("expected valid plan with RequiresHuman=true, got error: %v", err)
+	}
+
+	// Caso 3: read op SEM RequiresHuman — deve PASSAR (não exige approval)
+	planRead := &DoctorPlan{
+		Operations:    []DoctorOperation{OpListCombos},
+		RequiresHuman: false,
+	}
+	err = ValidatePlan(planRead)
+	if err != nil {
+		t.Errorf("read op should not require RequiresHuman, got error: %v", err)
+	}
+}

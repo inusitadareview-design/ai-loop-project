@@ -20,12 +20,12 @@ import (
 type DoctorOperation string
 
 const (
-	OpTestModel      DoctorOperation = "test_model"
-	OpListCombos     DoctorOperation = "list_combos"
-	OpGetCombo       DoctorOperation = "get_combo"
-	OpAlertOwner     DoctorOperation = "alert_owner"
-	OpRemoveFromCombo DoctorOperation = "remove_from_combo" // requires approval
-	OpAddToCombo     DoctorOperation = "add_to_combo"       // requires approval
+	OpTestModel       DoctorOperation = "test_model"
+	OpListCombos      DoctorOperation = "list_combos"
+	OpGetCombo        DoctorOperation = "get_combo"
+	OpAlertOwner      DoctorOperation = "alert_owner"
+	OpRemoveFromCombo DoctorOperation = "remove_from_combo" // requires approval (G3.2)
+	OpAddToCombo      DoctorOperation = "add_to_combo"      // requires approval (G3.2)
 )
 
 // DoctorPlan represents a structured remediation plan from the Doctor.
@@ -42,8 +42,8 @@ type OmniRouteClient struct {
 	baseURL    string
 	apiKey     string
 	httpClient *http.Client
-	
-	// Rate limiting: track last health check per model
+
+	// Rate limiting: track last SUCCESSFUL health check per model.
 	mu              sync.Mutex
 	lastHealthCheck map[string]time.Time
 	minInterval     time.Duration // default 1 minute
@@ -64,17 +64,17 @@ func NewOmniRouteClient(baseURL, apiKey string) *OmniRouteClient {
 
 // Combo represents an OmniRoute combo structure.
 type Combo struct {
-	Name        string   `json:"name"`
-	Strategy    string   `json:"strategy"`
-	Models      []ComboModel  `json:"models"`
+	Name         string          `json:"name"`
+	Strategy     string          `json:"strategy"`
+	Models       []ComboModel    `json:"models"`
 	Capabilities map[string]bool `json:"capabilities"`
 }
 
-// Model represents a model in a combo.
+// ComboModel represents a model in a combo.
 type ComboModel struct {
-	Model      string `json:"model"`
-	ProviderID string `json:"providerId"`
-	AccountPinned bool `json:"accountPinned"`
+	Model         string `json:"model"`
+	ProviderID    string `json:"providerId"`
+	AccountPinned bool   `json:"accountPinned"`
 }
 
 // ComboListResponse is the response from GET /api/v1/combos.
@@ -84,31 +84,53 @@ type ComboListResponse struct {
 }
 
 // ListCombos returns all combos from OmniRoute (OpListCombos).
+// Emits structured log per I2 with provider="omniroute", response_status,
+// response_latency_ms and request method/url.
 func (c *OmniRouteClient) ListCombos(ctx context.Context) ([]Combo, error) {
 	url := fmt.Sprintf("%s/api/v1/combos", c.baseURL)
-	
+
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		return nil, fmt.Errorf("create request: %w", err)
 	}
 	req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", c.apiKey))
-	
+
+	start := time.Now()
 	resp, err := c.httpClient.Do(req)
+	latency := time.Since(start).Milliseconds()
 	if err != nil {
+		log.Error().
+			Str("provider", "omniroute").
+			Str("method", "GET").
+			Str("url", url).
+			Int64("response_latency_ms", latency).
+			Err(err).
+			Msg("doctor: ListCombos http request failed")
 		return nil, fmt.Errorf("http request: %w", err)
 	}
 	defer resp.Body.Close()
-	
+
+	log.Info().
+		Str("provider", "omniroute").
+		Str("method", "GET").
+		Str("url", url).
+		Int("response_status", resp.StatusCode).
+		Int64("response_latency_ms", latency).
+		Msg("doctor: ListCombos completed")
+
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
+		body, errRead := io.ReadAll(resp.Body)
+		if errRead != nil {
+			return nil, fmt.Errorf("HTTP %d, read response body: %w", resp.StatusCode, errRead)
+		}
 		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(body))
 	}
-	
+
 	var listResp ComboListResponse
 	if err := json.NewDecoder(resp.Body).Decode(&listResp); err != nil {
 		return nil, fmt.Errorf("decode response: %w", err)
 	}
-	
+
 	return listResp.Data, nil
 }
 
@@ -118,30 +140,32 @@ func (c *OmniRouteClient) GetCombo(ctx context.Context, name string) (*Combo, er
 	if err != nil {
 		return nil, err
 	}
-	
+
 	for _, combo := range combos {
 		if combo.Name == name {
 			return &combo, nil
 		}
 	}
-	
+
 	return nil, fmt.Errorf("combo %q not found", name)
 }
 
 // TestModelHealth checks if a model responds to a minimal request (OpTestModel).
-// Rate limited: max 1 check per minute per model.
+// Rate limited: max 1 check per minute per model, timestamp updated ONLY on
+// successful request so a transient failure does not consume the window.
+// Healthy means HTTP 200 only — 4xx/5xx are treated as unhealthy (400 means the
+// model itself is invalid, not "reachable but rejected").
 func (c *OmniRouteClient) TestModelHealth(ctx context.Context, model string) (bool, error) {
-	// Rate limit check
+	// Rate limit check (read-only)
 	c.mu.Lock()
 	lastCheck, exists := c.lastHealthCheck[model]
 	if exists && time.Since(lastCheck) < c.minInterval {
 		c.mu.Unlock()
-		return false, fmt.Errorf("rate limit: last check %v ago (min %v)", 
+		return false, fmt.Errorf("rate limit: last check %v ago (min %v)",
 			time.Since(lastCheck), c.minInterval)
 	}
-	c.lastHealthCheck[model] = time.Now()
 	c.mu.Unlock()
-	
+
 	// Send minimal request
 	url := fmt.Sprintf("%s/v1/chat/completions", c.baseURL)
 	payload := map[string]interface{}{
@@ -151,56 +175,83 @@ func (c *OmniRouteClient) TestModelHealth(ctx context.Context, model string) (bo
 		},
 		"max_tokens": 5,
 	}
-	
+
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return false, fmt.Errorf("marshal payload: %w", err)
 	}
-	
+
+	start := time.Now()
 	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(body))
 	if err != nil {
 		return false, fmt.Errorf("create request: %w", err)
 	}
 	req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", c.apiKey))
 	req.Header.Set("Content-Type", "application/json")
-	
+
 	resp, err := c.httpClient.Do(req)
+	latency := time.Since(start).Milliseconds()
 	if err != nil {
+		log.Error().
+			Str("provider", "omniroute").
+			Str("method", "POST").
+			Str("url", url).
+			Str("model", model).
+			Int64("response_latency_ms", latency).
+			Err(err).
+			Msg("doctor: TestModelHealth http request failed")
 		return false, fmt.Errorf("http request: %w", err)
 	}
 	defer resp.Body.Close()
-	
-	// Model is healthy if it returns 200 or 400 (valid request, just rejected)
-	// Unhealthy if 5xx, timeout, or connection error
-	healthy := resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusBadRequest
-	
+
+	log.Info().
+		Str("provider", "omniroute").
+		Str("method", "POST").
+		Str("url", url).
+		Str("model", model).
+		Int("response_status", resp.StatusCode).
+		Int64("response_latency_ms", latency).
+		Msg("doctor: TestModelHealth completed")
+
+	// Healthy ONLY if 200. 4xx/5xx are unhealthy (400 = invalid model).
+	healthy := resp.StatusCode == http.StatusOK
+
+	// Update rate limit timestamp ONLY on successful request.
+	if healthy {
+		c.mu.Lock()
+		c.lastHealthCheck[model] = time.Now()
+		c.mu.Unlock()
+	}
+
 	return healthy, nil
 }
 
 // AlertOwner logs an alert for the owner (OpAlertOwner).
 // In production, this could integrate with ntfy or dashboard notifications.
-func (c *OmniRouteClient) AlertOwner(diagnosis string, plan *DoctorPlan) {
+func AlertOwner(diagnosis string, plan *DoctorPlan) {
+	ops := make([]string, len(plan.Operations))
+	for i, op := range plan.Operations {
+		ops[i] = string(op)
+	}
 	log.Error().
 		Str("diagnosis", diagnosis).
-		Strs("operations", operationsToStrings(plan.Operations)).
+		Strs("operations", ops).
 		Bool("requires_human", plan.RequiresHuman).
 		Str("target_combo", plan.TargetCombo).
 		Str("target_model", plan.TargetModel).
-		Msg("Doctor LLM: remediation plan proposed")
+		Msg("doctor: remediation plan proposed")
 }
 
 // DiagnoseFailure analyzes a stage failure and proposes a remediation plan.
 func (c *OmniRouteClient) DiagnoseFailure(ctx context.Context, stageID string, err error) (*DoctorPlan, error) {
 	diagnosis := fmt.Sprintf("Stage %q failed: %v", stageID, err)
-	
-	// For now, propose testing models in the combo used by the stage
-	// In the future, this could analyze http_call_cost events to identify the failing provider
+
 	plan := &DoctorPlan{
 		Diagnosis:     diagnosis,
 		Operations:    []DoctorOperation{OpListCombos, OpTestModel, OpAlertOwner},
 		RequiresHuman: false,
 	}
-	
+
 	return plan, nil
 }
 
@@ -209,12 +260,12 @@ func ValidateDiversification(combo *Combo) error {
 	if len(combo.Models) == 0 {
 		return fmt.Errorf("combo has no models")
 	}
-	
+
 	providerCount := make(map[string]int)
 	for _, m := range combo.Models {
 		providerCount[m.ProviderID]++
 	}
-	
+
 	threshold := int(float64(len(combo.Models)) * 0.6)
 	for provider, count := range providerCount {
 		if count > threshold {
@@ -222,7 +273,7 @@ func ValidateDiversification(combo *Combo) error {
 				provider, count, len(combo.Models), float64(count)/float64(len(combo.Models))*100)
 		}
 	}
-	
+
 	return nil
 }
 
@@ -234,34 +285,35 @@ func ValidateMinModels(combo *Combo) error {
 	return nil
 }
 
-// ValidatePlan checks that all operations in the plan are allowed (G2.3).
+// ValidatePlan checks that all operations in the plan are allowed (G2.3) AND
+// that write operations (remove_from_combo, add_to_combo) require RequiresHuman=true (G3.2).
 func ValidatePlan(plan *DoctorPlan) error {
 	allowed := map[DoctorOperation]bool{
-		OpTestModel:      true,
-		OpListCombos:     true,
-		OpGetCombo:       true,
-		OpAlertOwner:     true,
-		OpRemoveFromCombo: true, // requires approval
-		OpAddToCombo:     true,  // requires approval
+		OpTestModel:       true,
+		OpListCombos:      true,
+		OpGetCombo:        true,
+		OpAlertOwner:      true,
+		OpRemoveFromCombo: true, // requires approval (G3.2)
+		OpAddToCombo:      true,  // requires approval (G3.2)
 	}
-	
+
+	writeOps := map[DoctorOperation]bool{
+		OpRemoveFromCombo: true,
+		OpAddToCombo:      true,
+	}
+
 	for _, op := range plan.Operations {
 		if !allowed[op] {
 			return fmt.Errorf("operation %q not in allowlist (G2.3 violation)", op)
 		}
+		// G3.2: write operations require human approval.
+		if writeOps[op] && !plan.RequiresHuman {
+			return fmt.Errorf("operation %q requires RequiresHuman=true (G3.2 violation)", op)
+		}
 	}
-	
-	// G1.3: never propose paid upgrades
-	// (This would require checking if the target model is free-tier)
-	
-	return nil
-}
 
-// Helper function to convert operations to strings for logging.
-func operationsToStrings(ops []DoctorOperation) []string {
-	result := make([]string, len(ops))
-	for i, op := range ops {
-		result[i] = string(op)
-	}
-	return result
+	// G1.3: never propose paid upgrades.
+	// (Would require checking if the target model is free-tier.)
+
+	return nil
 }
