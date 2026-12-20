@@ -1,0 +1,44 @@
+name: doctor_probe
+description: Testa health de modelos e valida combos via OmniRoute API (20b slice 2)
+
+schedule:
+  enabled: false
+
+model:
+  preferred: loop-writer
+  max_tokens: 1024
+  temperature: 0.1
+
+stages:
+  - id: list_combos
+    action: generate
+    prompt_file: doctor_list_combos.md
+    output_key: combos_json
+
+  - id: test_model_health
+    action: generate
+    depends_on: [list_combos]
+    prompt_file: doctor_test_health.md
+    input_keys: [combos_json]
+    output_key: health_results
+
+  - id: validate_diversification
+    action: self_review
+    depends_on: [test_model_health]
+    input_keys: [health_results]
+    criteria:
+      - "Nenhum provedor tem mais de 60% dos modelos em qualquer combo"
+      - "Todos os combos têm pelo menos 2 modelos"
+      - "Todos os modelos responderam ao health check"
+
+limits:
+  require_review: false
+  max_retries_per_stage: 1
+  dead_loop_failures: 3
+
+cache:
+  enabled: false
+
+memory:
+  enabled: true
+  store_outputs: true

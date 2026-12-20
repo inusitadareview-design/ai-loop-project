@@ -1,0 +1,53 @@
+name: release_probe
+description: Lightweight pipeline for release criterion #9 validation (20 consecutive runs, zero event loss).
+
+schedule:
+  enabled: false
+
+model:
+  preferred: loop-writer
+  fallbacks:
+    - google/gemma-4-31b-it:free
+  max_tokens: 1024
+  temperature: 0.1
+
+stages:
+  - id: fetch_a
+    action: web_fetch
+    config:
+      urls:
+        - https://feeds.bbci.co.uk/news/rss.xml
+        - https://rss.nytimes.com/services/xml/rss/nyt/HomePage.xml
+      max_items: 3
+      max_age_hours: 48
+      timeout_seconds: 10
+      max_description_chars: 200
+      max_content_encoded_chars: 400
+    output_key: news_a
+
+  - id: fetch_b
+    action: web_fetch
+    depends_on: [fetch_a]
+    config:
+      urls:
+        - https://lobste.rs/rss
+      max_items: 3
+      max_age_hours: 48
+      timeout_seconds: 10
+      max_description_chars: 200
+      max_content_encoded_chars: 400
+    output_key: news_b
+
+limits:
+  require_review: false
+  max_cost_per_run_usd: 0.0
+  max_retries_per_stage: 2
+  dead_loop_failures: 10
+
+cache:
+  enabled: false
+
+memory:
+  enabled: true
+  store_outputs: true
+  compress_after_runs: 1000

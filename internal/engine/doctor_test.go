@@ -1,0 +1,206 @@
+package engine
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
+
+func TestOmniRouteClient_ListCombos(t *testing.T) {
+	// Mock server
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/combos" {
+			w.Header().Set("Content-Type", "application/json")
+			w.Write([]byte(`{
+				"object": "list",
+				"data": [
+					{
+						"name": "test-combo",
+						"strategy": "p2c",
+						"models": [
+							{"model": "groq/openai/gpt-oss-120b", "providerId": "groq"},
+							{"model": "mistral/codestral-latest", "providerId": "mistral"}
+						],
+						"capabilities": {"reasoning": true}
+					}
+				]
+			}`))
+		}
+	}))
+	defer server.Close()
+	
+	client := NewOmniRouteClient(server.URL, "test-key")
+	combos, err := client.ListCombos(context.Background())
+	if err != nil {
+		t.Fatalf("ListCombos failed: %v", err)
+	}
+	
+	if len(combos) != 1 {
+		t.Errorf("expected 1 combo, got %d", len(combos))
+	}
+	if combos[0].Name != "test-combo" {
+		t.Errorf("expected name test-combo, got %s", combos[0].Name)
+	}
+	if len(combos[0].Models) != 2 {
+		t.Errorf("expected 2 models, got %d", len(combos[0].Models))
+	}
+}
+
+func TestOmniRouteClient_TestModelHealth(t *testing.T) {
+	// Mock server that returns 200
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/chat/completions" {
+			w.Header().Set("Content-Type", "application/json")
+			w.Write([]byte(`{"choices": [{"message": {"content": "pong"}}]}`))
+		}
+	}))
+	defer server.Close()
+	
+	client := NewOmniRouteClient(server.URL, "test-key")
+	healthy, err := client.TestModelHealth(context.Background(), "test-model")
+	if err != nil {
+		t.Fatalf("TestModelHealth failed: %v", err)
+	}
+	if !healthy {
+		t.Error("expected model to be healthy")
+	}
+}
+
+func TestOmniRouteClient_TestModelHealth_RateLimit(t *testing.T) {
+	callCount := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		callCount++
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"choices": [{"message": {"content": "pong"}}]}`))
+	}))
+	defer server.Close()
+	
+	client := NewOmniRouteClient(server.URL, "test-key")
+	
+	// First call should succeed
+	_, err := client.TestModelHealth(context.Background(), "test-model")
+	if err != nil {
+		t.Fatalf("first call failed: %v", err)
+	}
+	
+	// Second call within rate limit window should fail
+	_, err = client.TestModelHealth(context.Background(), "test-model")
+	if err == nil {
+		t.Error("expected rate limit error, got nil")
+	}
+	
+	if callCount != 1 {
+		t.Errorf("expected 1 HTTP call (rate limited), got %d", callCount)
+	}
+}
+
+func TestValidateDiversification(t *testing.T) {
+	tests := []struct {
+		name    string
+		combo   *Combo
+		wantErr bool
+	}{
+		{
+			name: "diversified",
+			combo: &Combo{
+				Models: []ComboModel{
+					{ProviderID: "groq"},
+					{ProviderID: "mistral"},
+					{ProviderID: "openrouter"},
+				},
+			},
+			wantErr: false,
+		},
+		{
+			name: "concentrated (67% from one provider)",
+			combo: &Combo{
+				Models: []ComboModel{
+					{ProviderID: "groq"},
+					{ProviderID: "groq"},
+					{ProviderID: "mistral"},
+				},
+			},
+			wantErr: true, // 2/3 = 67% > 60%
+		},
+		{
+			name:    "empty",
+			combo:   &Combo{Models: []ComboModel{}},
+			wantErr: true,
+		},
+	}
+	
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := ValidateDiversification(tt.combo)
+			if (err != nil) != tt.wantErr {
+				t.Errorf("ValidateDiversification() error = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestValidateMinModels(t *testing.T) {
+	tests := []struct {
+		name    string
+		combo   *Combo
+		wantErr bool
+	}{
+		{
+			name:    "2 models (minimum)",
+			combo:   &Combo{Models: []ComboModel{{}, {}}},
+			wantErr: false,
+		},
+		{
+			name:    "1 model (below minimum)",
+			combo:   &Combo{Models: []ComboModel{{}}},
+			wantErr: true,
+		},
+		{
+			name:    "0 models",
+			combo:   &Combo{Models: []ComboModel{}},
+			wantErr: true,
+		},
+	}
+	
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := ValidateMinModels(tt.combo)
+			if (err != nil) != tt.wantErr {
+				t.Errorf("ValidateMinModels() error = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestValidatePlan(t *testing.T) {
+	tests := []struct {
+		name    string
+		plan    *DoctorPlan
+		wantErr bool
+	}{
+		{
+			name: "allowed operations",
+			plan: &DoctorPlan{
+				Operations: []DoctorOperation{OpListCombos, OpTestModel, OpAlertOwner},
+			},
+			wantErr: false,
+		},
+		{
+			name: "forbidden operation",
+			plan: &DoctorPlan{
+				Operations: []DoctorOperation{DoctorOperation("upgrade_to_paid")},
+			},
+			wantErr: true,
+		},
+	}
+	
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := ValidatePlan(tt.plan)
+			if (err != nil) != tt.wantErr {
+				t.Errorf("ValidatePlan() error = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}
