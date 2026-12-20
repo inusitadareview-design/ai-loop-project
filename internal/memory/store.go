@@ -655,12 +655,21 @@ type CostBreakdownEntry struct {
 }
 
 // CostBreakdown holds the aggregated cost data across three dimensions.
+// DailyHistoryEntry holds aggregated cost data for a single day.
+type DailyHistoryEntry struct {
+	Day          string  `json:"day"`           // YYYY-MM-DD
+	CallCount    int     `json:"call_count"`
+	TotalTokens  int64   `json:"total_tokens"`  // estimated_tokens sum
+	TotalCostUSD float64 `json:"total_cost_usd"`
+}
+
 type CostBreakdown struct {
-	ByPipeline []CostBreakdownEntry `json:"by_pipeline"`
-	ByStage    []CostBreakdownEntry `json:"by_stage"`
-	ByProvider []CostBreakdownEntry `json:"by_provider"`
-	Total      float64              `json:"total_usd"`
-	EventCount int                  `json:"event_count"`
+	ByPipeline   []CostBreakdownEntry `json:"by_pipeline"`
+	ByStage      []CostBreakdownEntry `json:"by_stage"`
+	ByProvider   []CostBreakdownEntry `json:"by_provider"`
+	DailyHistory []DailyHistoryEntry  `json:"daily_history"`
+	Total        float64              `json:"total_usd"`
+	EventCount   int                  `json:"event_count"`
 }
 
 // GetCostBreakdown aggregates http_call_cost events for today (UTC)
@@ -766,12 +775,75 @@ func (s *Store) GetCostBreakdown(ctx context.Context) (*CostBreakdown, error) {
 		return result
 	}
 
+	// Aggregate by day for the last 7 days
+	now = time.Now().UTC()
+	sevenDaysAgo := now.AddDate(0, 0, -6).Truncate(24 * time.Hour)
+	dailyMap := make(map[string]*DailyHistoryEntry)
+	for d := sevenDaysAgo; !d.After(now.Truncate(24 * time.Hour)); d = d.AddDate(0, 0, 1) {
+		dayKey := d.Format("2006-01-02")
+		dailyMap[dayKey] = &DailyHistoryEntry{Day: dayKey}
+	}
+
+	// Re-scan for daily aggregation (reuse the same data we already parsed)
+	// We need to re-read the files since we didn't store per-event data above
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".events.jsonl") {
+			continue
+		}
+		path := filepath.Join(s.basePath, entry.Name())
+		f, err := os.Open(path)
+		if err != nil {
+			continue
+		}
+		scanner := bufio.NewScanner(f)
+		const maxLineBytes2 = 1 << 20
+		buf2 := make([]byte, 0, 64*1024)
+		scanner.Buffer(buf2, maxLineBytes2)
+		for scanner.Scan() {
+			line := scanner.Bytes()
+			if len(line) == 0 {
+				continue
+			}
+			var ev struct {
+				Timestamp int64                  `json:"timestamp"`
+				Type      string                 `json:"type"`
+				Data      map[string]interface{} `json:"data,omitempty"`
+			}
+			if err := json.Unmarshal(line, &ev); err != nil {
+				continue
+			}
+			if ev.Type != "http_call_cost" {
+				continue
+			}
+			eventTime := time.Unix(ev.Timestamp, 0).UTC()
+			dayKey := eventTime.Format("2006-01-02")
+			if entry, ok := dailyMap[dayKey]; ok {
+				entry.CallCount++
+				if tokens, ok := ev.Data["estimated_tokens"].(float64); ok {
+					entry.TotalTokens += int64(tokens)
+				}
+				if cost, ok := ev.Data["cost_usd"].(float64); ok {
+					entry.TotalCostUSD += cost
+				}
+			}
+		}
+		f.Close()
+	}
+
+	// Convert map to sorted slice
+	dailyHistory := make([]DailyHistoryEntry, 0, len(dailyMap))
+	for _, e := range dailyMap {
+		dailyHistory = append(dailyHistory, *e)
+	}
+	sort.Slice(dailyHistory, func(i, j int) bool { return dailyHistory[i].Day < dailyHistory[j].Day })
+
 	return &CostBreakdown{
-		ByPipeline: toEntries(pipelineCosts, pipelineCounts),
-		ByStage:    toEntries(stageCosts, stageCounts),
-		ByProvider: toEntries(providerCosts, providerCounts),
-		Total:      total,
-		EventCount: eventCount,
+		ByPipeline:   toEntries(pipelineCosts, pipelineCounts),
+		ByStage:      toEntries(stageCosts, stageCounts),
+		ByProvider:   toEntries(providerCosts, providerCounts),
+		DailyHistory: dailyHistory,
+		Total:        total,
+		EventCount:   eventCount,
 	}, nil
 }
 
