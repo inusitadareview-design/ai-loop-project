@@ -62,6 +62,7 @@ type Stage struct {
 // Limits enforces guardrails G1 (budget), G3.2 (require_review), G4.1 (dead-loop).
 type Limits struct {
 	RequireReview      bool    `yaml:"require_review" json:"require_review"`
+	ReviewGate         string  `yaml:"review_gate" json:"review_gate,omitempty"`
 	MaxCostPerRunUSD   float64 `yaml:"max_cost_per_run_usd" json:"max_cost_per_run_usd"`
 	MaxRetriesPerStage int     `yaml:"max_retries_per_stage" json:"max_retries_per_stage"`
 	DeadLoopFailures   int     `yaml:"dead_loop_failures" json:"dead_loop_failures"`

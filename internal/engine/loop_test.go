@@ -2522,7 +2522,7 @@ func TestSaveDraft_TightensExistingPaths(t *testing.T) {
 	e.SetOutputsDir(out)
 	p := &Pipeline{Name: "news_blog", Stages: []Stage{{ID: "plan", Action: "generate", OutputKey: "plan"}}}
 	st := Stage{ID: "plan", Action: "generate", OutputKey: "plan"}
-	if _, err := e.saveDraft(p, st, map[string]string{"plan": "body"}, []string{"c"}, "r"); err != nil {
+	if _, err := e.saveDraft(p, st, map[string]string{"plan": "body"}, []string{"c"}, "r", ""); err != nil {
 		t.Fatalf("saveDraft: %v", err)
 	}
 	t.Run("outputs_dir", func(t *testing.T) {

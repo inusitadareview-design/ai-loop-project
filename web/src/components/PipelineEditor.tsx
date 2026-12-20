@@ -53,6 +53,7 @@ const DEFAULT_PIPELINE: Pipeline = {
   ],
   limits: {
     require_review: true,
+    review_gate: '',
     max_cost_per_run_usd: 0.0,
     max_retries_per_stage: 3,
     dead_loop_failures: 3,
@@ -683,6 +684,21 @@ export default function PipelineEditor({ pipeline, onClose, onSaved }: PipelineE
                     onChange={(e) => updateField('limits', { ...form.limits, require_review: e.target.checked })}
                   />
                   Require human approval before publishing (G3.2)
+                </label>
+
+                <label className="editor-field">
+                  <span className="editor-label">Review Gate</span>
+                  <select
+                    className="editor-select"
+                    value={form.limits.review_gate || ''}
+                    onChange={(e) => updateField('limits', { ...form.limits, review_gate: e.target.value })}
+                  >
+                    <option value="">Default (uses require_review)</option>
+                    <option value="local_draft">Local Draft</option>
+                    <option value="pull_request">Pull Request</option>
+                    <option value="both">Both</option>
+                  </select>
+                  <small className="editor-help">Controls where human approval happens before publishing (21g)</small>
                 </label>
                 <small className="form-help">
                   When enabled, http_post stages save drafts for review instead of publishing immediately.

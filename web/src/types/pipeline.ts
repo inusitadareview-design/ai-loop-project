@@ -26,6 +26,7 @@ export interface Stage {
 
 export interface Limits {
   require_review: boolean
+  review_gate?: string
   max_cost_per_run_usd: number
   max_retries_per_stage: number
   dead_loop_failures: number

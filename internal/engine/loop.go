@@ -49,10 +49,11 @@ type DraftPublish struct {
 type PipelineStatus string
 
 const (
-	StatusCompleted PipelineStatus = "completed"
-	StatusFailed    PipelineStatus = "failed"
-	StatusCancelled PipelineStatus = "cancelled"
-	StatusPaused    PipelineStatus = "paused" // G4.1: dead-loop protection
+	StatusCompleted      PipelineStatus = "completed"
+	StatusFailed         PipelineStatus = "failed"
+	StatusCancelled      PipelineStatus = "cancelled"
+	StatusPaused         PipelineStatus = "paused"           // G4.1: dead-loop protection
+	StatusAwaitingReview PipelineStatus = "awaiting_review"  // 21g: review gate
 )
 
 // PipelineResult holds the final state of a pipeline run.
@@ -75,6 +76,7 @@ type Draft struct {
 	AllOutputs      map[string]string `json:"all_outputs"`
 	ReviewCriteria  []string          `json:"review_criteria,omitempty"`  // NEW: Sprint 15 15d
 	ReviewReasoning string            `json:"review_reasoning,omitempty"` // NEW: Sprint 15 15d (placeholder for 15d-p2)
+	ReviewGate      string            `json:"review_gate,omitempty"` // 21g: pull_request|local_draft|both
 }
 
 // Engine orchestrates pipeline execution.
@@ -322,6 +324,47 @@ func (e *Engine) Run(ctx context.Context, p *Pipeline) (*PipelineResult, error) 
 			})
 
 			return result, result.Error
+		}
+
+		// 21g: review gate before git_publish.
+		// If the pipeline has a review_gate that requires local approval
+		// and this stage is git_publish, save a draft and pause.
+		if stage.Action == "git_publish" {
+			gate := effectiveReviewGate(p)
+			if gate == "local_draft" || gate == "both" {
+				var reviewCriteria []string
+				for _, s := range p.Stages {
+					if s.Action == "self_review" && len(s.Criteria) > 0 {
+						reviewCriteria = s.Criteria
+						break
+					}
+				}
+				draftPath, draftErr := e.saveDraft(p, stage, result.Outputs, reviewCriteria, "", gate)
+				if draftErr != nil {
+					result.Status = StatusFailed
+					result.Error = fmt.Errorf("engine: save draft for review gate: %w", draftErr)
+					return result, result.Error
+				}
+				log.Info().
+					Str("pipeline", p.Name).
+					Str("stage", stage.ID).
+					Str("review_gate", gate).
+					Str("path", draftPath).
+					Msg("engine: review gate paused before git_publish (21g)")
+				e.recordEvent(ctx, memory.Event{
+					ID:         fmt.Sprintf("%s-review-gate-%d", p.Name, time.Now().UnixNano()),
+					PipelineID: p.Name,
+					StageID:    stage.ID,
+					Type:       "review_gate_paused",
+					Timestamp:  time.Now().Unix(),
+					Data: map[string]interface{}{
+						"review_gate": gate,
+						"draft_path":  draftPath,
+					},
+				})
+				result.Status = StatusAwaitingReview
+				return result, nil
+			}
 		}
 
 		output, err := e.executeStage(ctx, p, stage, result.Outputs)
@@ -1804,7 +1847,7 @@ func (e *Engine) stubHTTPPost(
 			}
 		}
 
-		draftPath, err := e.saveDraft(p, stage, inputs, reviewCriteria, "")
+		draftPath, err := e.saveDraft(p, stage, inputs, reviewCriteria, "", effectiveReviewGate(p))
 		if err != nil {
 			return "", fmt.Errorf("engine: save draft: %w", err)
 		}
@@ -1852,6 +1895,19 @@ func (e *Engine) PublishDraft(ctx context.Context, dp DraftPublish) error {
 	return err
 }
 
+// effectiveReviewGate resolves the review gate for a pipeline.
+// If review_gate is set, use it. Otherwise fall back to require_review
+// for backward compatibility (G6.1: absent = current behaviour).
+func effectiveReviewGate(p *Pipeline) string {
+	if p.Limits.ReviewGate != "" {
+		return p.Limits.ReviewGate
+	}
+	if p.Limits.RequireReview {
+		return "local_draft"
+	}
+	return ""
+}
+
 // saveDraft persists a draft file to data/outputs/ for human approval.
 // Returns the path of the created file.
 func (e *Engine) saveDraft(
@@ -1860,6 +1916,7 @@ func (e *Engine) saveDraft(
 	inputs map[string]string,
 	reviewCriteria []string,
 	reviewReasoning string,
+	reviewGate string,
 ) (string, error) {
 	now := time.Now()
 
@@ -1879,6 +1936,7 @@ func (e *Engine) saveDraft(
 		AllOutputs:      allOutputs,
 		ReviewCriteria:  reviewCriteria,
 		ReviewReasoning: reviewReasoning,
+		ReviewGate:      reviewGate,
 	}
 
 	// Use injected absolute path, or fallback to relative for backward compat.
