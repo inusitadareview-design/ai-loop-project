@@ -100,7 +100,7 @@ func (e *Engine) gitPublish(
 		"Slug":      slug,
 	}
 	// Sprint 17d: branch usa timestamp completo (não mais só data)
-	branchName := renderTemplateString(cfg.BranchPrefix+"{{.Timestamp}}", metadata)
+	branchName := renderTemplateString(cfg.BranchPrefix+"{{.Date}}", metadata)
 	filePath := renderTemplateString(cfg.FilePath, metadata)
 
 	// 6. Call GitHub API (with retry for transient errors).
