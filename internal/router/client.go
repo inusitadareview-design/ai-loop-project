@@ -49,6 +49,46 @@ func (e *SoftError) Error() string {
 		e.URL, truncate([]byte(e.Body), 200))
 }
 
+// AuthError represents a 401 Unauthorized response. Retrying elsewhere
+// is futile — the credential is invalid or expired. The engine should
+// escalate to the human operator (20a: "401 escalate").
+type AuthError struct {
+	URL  string
+	Body string
+}
+
+func (e *AuthError) Error() string {
+	return fmt.Sprintf("router: authentication failed (401) on %s: %s",
+		e.URL, truncate([]byte(e.Body), 200))
+}
+
+// ModelGoneError represents a 404 Not Found response, typically meaning
+// the model has been discontinued by the provider. The engine should
+// remove it from the fallback chain and alert the operator (20a:
+// "404 drop model + alert").
+type ModelGoneError struct {
+	URL  string
+	Body string
+}
+
+func (e *ModelGoneError) Error() string {
+	return fmt.Sprintf("router: model not found (404) on %s: %s",
+		e.URL, truncate([]byte(e.Body), 200))
+}
+
+// PayloadTooLargeError represents a 400 response indicating the request
+// payload exceeds the provider's limits (e.g. context length). The
+// engine may reduce max_tokens and retry (20a: "400 reduce max_tokens").
+type PayloadTooLargeError struct {
+	URL  string
+	Body string
+}
+
+func (e *PayloadTooLargeError) Error() string {
+	return fmt.Sprintf("router: payload too large (400) on %s: %s",
+		e.URL, truncate([]byte(e.Body), 500))
+}
+
 // Retry budget constants (decision tree D1). Change deliberately.
 const (
 	maxRetries5xx     = 3
@@ -127,6 +167,9 @@ type Client struct {
 
 	baseTransport *http.Transport
 	transports    sync.Map // url -> tracer-wrapped RoundTripper (cached)
+
+	// health tracks per-provider unhealthy state for 20a self-healing.
+	health *ProviderHealthTracker
 }
 
 // NewClient builds a Client wired to the project's Tracer.
@@ -143,6 +186,7 @@ func NewClient(tracer *observability.Tracer) *Client {
 			MaxIdleConnsPerHost: 8,
 			IdleConnTimeout:     90 * time.Second,
 		},
+		health: NewProviderHealthTracker(),
 	}
 }
 
@@ -210,6 +254,20 @@ func (c *Client) Call(ctx context.Context, req CallRequest) (*CallResponse, erro
 			return nil, err
 		}
 
+		// 20a: auth/model-gone/payload errors also abort the chain.
+		var authErr *AuthError
+		if errors.As(err, &authErr) {
+			return nil, err
+		}
+		var modelGoneErr *ModelGoneError
+		if errors.As(err, &modelGoneErr) {
+			return nil, err
+		}
+		var payloadErr *PayloadTooLargeError
+		if errors.As(err, &payloadErr) {
+			return nil, err
+		}
+
 		// SoftError: provider quota — skip immediately, no backoff.
 		var softErr *SoftError
 		if errors.As(err, &softErr) {
@@ -235,6 +293,11 @@ func (c *Client) callURL(ctx context.Context, req CallRequest, url string) (*Cal
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("router: %w", err)
+		}
+
+		// 20a: skip unhealthy providers early.
+		if !c.health.IsHealthy(url) {
+			return nil, fmt.Errorf("router: provider %s is unhealthy (cooldown active)", url)
 		}
 
 		result, latency, err := c.doOnce(ctx, req, url)
@@ -301,8 +364,42 @@ func (c *Client) callURL(ctx context.Context, req CallRequest, url string) (*Cal
 			}
 			continue
 
+		case result.StatusCode == http.StatusUnauthorized:
+			// 20a: 401 escalate — credential is invalid, never retry.
+			return nil, &AuthError{
+				URL:  url,
+				Body: truncate(result.Body, 500),
+			}
+
+		case result.StatusCode == http.StatusNotFound:
+			// 20a: 404 drop model — model discontinued, engine should remove from chain.
+			return nil, &ModelGoneError{
+				URL:  url,
+				Body: truncate(result.Body, 500),
+			}
+
+		case result.StatusCode == http.StatusBadRequest:
+			// 20a: 400 — check for payload-too-large indicators.
+			bodyStr := strings.ToLower(string(result.Body))
+			if strings.Contains(bodyStr, "too large") ||
+				strings.Contains(bodyStr, "too long") ||
+				strings.Contains(bodyStr, "context length") ||
+				strings.Contains(bodyStr, "max_tokens") ||
+				strings.Contains(bodyStr, "token") && strings.Contains(bodyStr, "exceed") {
+				return nil, &PayloadTooLargeError{
+					URL:  url,
+					Body: truncate(result.Body, 500),
+				}
+			}
+			// Generic 400 — client error, abort chain.
+			return nil, &ClientError{
+				StatusCode: result.StatusCode,
+				URL:        url,
+				Body:       truncate(result.Body, 500),
+			}
+
 		case result.StatusCode >= 400 && result.StatusCode < 500:
-			// Anti-ban clause: NEVER retry 4xx, abort the whole chain.
+			// Anti-ban clause: NEVER retry other 4xx, abort the whole chain.
 			return nil, &ClientError{
 				StatusCode: result.StatusCode,
 				URL:        url,
@@ -311,7 +408,9 @@ func (c *Client) callURL(ctx context.Context, req CallRequest, url string) (*Cal
 
 		case result.StatusCode >= 500:
 			if attempt5xx >= maxRetries5xx {
-				return nil, fmt.Errorf("router: server error %d on %s after %d attempts: body=%s",
+				// 20a: mark provider unhealthy after exhausting 5xx retries.
+				c.health.MarkUnhealthy(url)
+				return nil, fmt.Errorf("router: server error %d on %s after %d attempts (provider marked unhealthy): body=%s",
 					result.StatusCode, url, attempt5xx+1, truncate(result.Body, 200))
 			}
 			attempt5xx++
