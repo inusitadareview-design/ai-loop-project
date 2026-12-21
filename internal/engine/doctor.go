@@ -30,11 +30,11 @@ const (
 
 // DoctorPlan represents a structured remediation plan from the Doctor.
 type DoctorPlan struct {
-	Diagnosis      string            `json:"diagnosis"`
-	Operations     []DoctorOperation `json:"operations"`
-	RequiresHuman  bool              `json:"requires_human"`
-	TargetCombo    string            `json:"target_combo,omitempty"`
-	TargetModel    string            `json:"target_model,omitempty"`
+	Diagnosis     string            `json:"diagnosis"`
+	Operations    []DoctorOperation `json:"operations"`
+	RequiresHuman bool              `json:"requires_human"`
+	TargetCombo   string            `json:"target_combo,omitempty"`
+	TargetModel   string            `json:"target_model,omitempty"`
 }
 
 // OmniRouteClient is the HTTP client for OmniRoute management API.
@@ -43,10 +43,10 @@ type OmniRouteClient struct {
 	apiKey     string
 	httpClient *http.Client
 
-	// Rate limiting: track last SUCCESSFUL health check per model.
+	// Rate limiting: track last successful health check per model.
 	mu              sync.Mutex
 	lastHealthCheck map[string]time.Time
-	minInterval     time.Duration // default 1 minute
+	minInterval     time.Duration
 }
 
 // NewOmniRouteClient creates a new OmniRoute API client.
@@ -62,30 +62,20 @@ func NewOmniRouteClient(baseURL, apiKey string) *OmniRouteClient {
 	}
 }
 
-// Combo represents an OmniRoute combo structure.
+// Combo represents an OmniRoute combo.
 type Combo struct {
-	Name         string          `json:"name"`
-	Strategy     string          `json:"strategy"`
-	Models       []ComboModel    `json:"models"`
-	Capabilities map[string]bool `json:"capabilities"`
+	Name     string        `json:"name"`
+	Strategy string        `json:"strategy"`
+	Models   []ComboModel  `json:"models"`
 }
 
 // ComboModel represents a model in a combo.
 type ComboModel struct {
-	Model         string `json:"model"`
-	ProviderID    string `json:"providerId"`
-	AccountPinned bool   `json:"accountPinned"`
+	ProviderID string `json:"providerId"`
+	Model      string `json:"model"`
 }
 
-// ComboListResponse is the response from GET /api/v1/combos.
-type ComboListResponse struct {
-	Object string  `json:"object"`
-	Data   []Combo `json:"data"`
-}
-
-// ListCombos returns all combos from OmniRoute (OpListCombos).
-// Emits structured log per I2 with provider="omniroute", response_status,
-// response_latency_ms and request method/url.
+// ListCombos fetches all combos from OmniRoute.
 func (c *OmniRouteClient) ListCombos(ctx context.Context) ([]Combo, error) {
 	url := fmt.Sprintf("%s/api/v1/combos", c.baseURL)
 
@@ -101,8 +91,10 @@ func (c *OmniRouteClient) ListCombos(ctx context.Context) ([]Combo, error) {
 	if err != nil {
 		log.Error().
 			Str("provider", "omniroute").
+			Str("pipeline_id", "doctor").
 			Str("method", "GET").
 			Str("url", url).
+			Int("request_tokens_est", 0).
 			Int64("response_latency_ms", latency).
 			Err(err).
 			Msg("doctor: ListCombos http request failed")
@@ -112,8 +104,10 @@ func (c *OmniRouteClient) ListCombos(ctx context.Context) ([]Combo, error) {
 
 	log.Info().
 		Str("provider", "omniroute").
+		Str("pipeline_id", "doctor").
 		Str("method", "GET").
 		Str("url", url).
+		Int("request_tokens_est", 0).
 		Int("response_status", resp.StatusCode).
 		Int64("response_latency_ms", latency).
 		Msg("doctor: ListCombos completed")
@@ -121,12 +115,24 @@ func (c *OmniRouteClient) ListCombos(ctx context.Context) ([]Combo, error) {
 	if resp.StatusCode != http.StatusOK {
 		body, errRead := io.ReadAll(resp.Body)
 		if errRead != nil {
-			return nil, fmt.Errorf("HTTP %d, read response body: %w", resp.StatusCode, errRead)
+			return nil, fmt.Errorf("read response body: %w", errRead)
 		}
+		log.Error().
+			Str("provider", "omniroute").
+			Str("pipeline_id", "doctor").
+			Str("method", "GET").
+			Str("url", url).
+			Int("request_tokens_est", 0).
+			Int("response_status", resp.StatusCode).
+			Int64("response_latency_ms", latency).
+			Str("error_body", string(body)).
+			Msg("doctor: ListCombos non-200 response")
 		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(body))
 	}
 
-	var listResp ComboListResponse
+	var listResp struct {
+		Data []Combo `json:"data"`
+	}
 	if err := json.NewDecoder(resp.Body).Decode(&listResp); err != nil {
 		return nil, fmt.Errorf("decode response: %w", err)
 	}
@@ -134,7 +140,7 @@ func (c *OmniRouteClient) ListCombos(ctx context.Context) ([]Combo, error) {
 	return listResp.Data, nil
 }
 
-// GetCombo returns a specific combo by name (OpGetCombo).
+// GetCombo fetches a specific combo by name.
 func (c *OmniRouteClient) GetCombo(ctx context.Context, name string) (*Combo, error) {
 	combos, err := c.ListCombos(ctx)
 	if err != nil {
@@ -150,13 +156,9 @@ func (c *OmniRouteClient) GetCombo(ctx context.Context, name string) (*Combo, er
 	return nil, fmt.Errorf("combo %q not found", name)
 }
 
-// TestModelHealth checks if a model responds to a minimal request (OpTestModel).
-// Rate limited: max 1 check per minute per model, timestamp updated ONLY on
-// successful request so a transient failure does not consume the window.
-// Healthy means HTTP 200 only — 4xx/5xx are treated as unhealthy (400 means the
-// model itself is invalid, not "reachable but rejected").
+// TestModelHealth tests if a model is healthy by sending a minimal request.
 func (c *OmniRouteClient) TestModelHealth(ctx context.Context, model string) (bool, error) {
-	// Rate limit check (read-only)
+	// Rate limit check
 	c.mu.Lock()
 	lastCheck, exists := c.lastHealthCheck[model]
 	if exists && time.Since(lastCheck) < c.minInterval {
@@ -166,7 +168,7 @@ func (c *OmniRouteClient) TestModelHealth(ctx context.Context, model string) (bo
 	}
 	c.mu.Unlock()
 
-	// Send minimal request
+	// Build minimal request
 	url := fmt.Sprintf("%s/v1/chat/completions", c.baseURL)
 	payload := map[string]interface{}{
 		"model": model,
@@ -194,9 +196,11 @@ func (c *OmniRouteClient) TestModelHealth(ctx context.Context, model string) (bo
 	if err != nil {
 		log.Error().
 			Str("provider", "omniroute").
+			Str("pipeline_id", "doctor").
 			Str("method", "POST").
 			Str("url", url).
 			Str("model", model).
+			Int("request_tokens_est", len(body)/4).
 			Int64("response_latency_ms", latency).
 			Err(err).
 			Msg("doctor: TestModelHealth http request failed")
@@ -204,17 +208,31 @@ func (c *OmniRouteClient) TestModelHealth(ctx context.Context, model string) (bo
 	}
 	defer resp.Body.Close()
 
-	log.Info().
+	// Healthy ONLY if 200. 4xx/5xx are unhealthy (400 = invalid model).
+	healthy := resp.StatusCode == http.StatusOK
+
+	// Read error body for non-200 responses (I2 requirement)
+	var errorBody string
+	if !healthy {
+		if errBody, err := io.ReadAll(resp.Body); err == nil {
+			errorBody = string(errBody)
+		}
+	}
+
+	// Emit structured log with conditional error_body
+	evt := log.Info().
 		Str("provider", "omniroute").
+		Str("pipeline_id", "doctor").
 		Str("method", "POST").
 		Str("url", url).
 		Str("model", model).
+		Int("request_tokens_est", len(body)/4).
 		Int("response_status", resp.StatusCode).
-		Int64("response_latency_ms", latency).
-		Msg("doctor: TestModelHealth completed")
-
-	// Healthy ONLY if 200. 4xx/5xx are unhealthy (400 = invalid model).
-	healthy := resp.StatusCode == http.StatusOK
+		Int64("response_latency_ms", latency)
+	if errorBody != "" {
+		evt = evt.Str("error_body", errorBody)
+	}
+	evt.Msg("doctor: TestModelHealth completed")
 
 	// Update rate limit timestamp ONLY on successful request.
 	if healthy {
@@ -226,36 +244,7 @@ func (c *OmniRouteClient) TestModelHealth(ctx context.Context, model string) (bo
 	return healthy, nil
 }
 
-// AlertOwner logs an alert for the owner (OpAlertOwner).
-// In production, this could integrate with ntfy or dashboard notifications.
-func AlertOwner(diagnosis string, plan *DoctorPlan) {
-	ops := make([]string, len(plan.Operations))
-	for i, op := range plan.Operations {
-		ops[i] = string(op)
-	}
-	log.Error().
-		Str("diagnosis", diagnosis).
-		Strs("operations", ops).
-		Bool("requires_human", plan.RequiresHuman).
-		Str("target_combo", plan.TargetCombo).
-		Str("target_model", plan.TargetModel).
-		Msg("doctor: remediation plan proposed")
-}
-
-// DiagnoseFailure analyzes a stage failure and proposes a remediation plan.
-func (c *OmniRouteClient) DiagnoseFailure(ctx context.Context, stageID string, err error) (*DoctorPlan, error) {
-	diagnosis := fmt.Sprintf("Stage %q failed: %v", stageID, err)
-
-	plan := &DoctorPlan{
-		Diagnosis:     diagnosis,
-		Operations:    []DoctorOperation{OpListCombos, OpTestModel, OpAlertOwner},
-		RequiresHuman: false,
-	}
-
-	return plan, nil
-}
-
-// ValidateDiversification checks that a combo doesn't have >60% models from one provider.
+// ValidateDiversification checks that no provider has >60% of models in a combo.
 func ValidateDiversification(combo *Combo) error {
 	if len(combo.Models) == 0 {
 		return fmt.Errorf("combo has no models")

@@ -1,10 +1,15 @@
 package engine
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/rs/zerolog"
+	"github.com/rs/zerolog/log"
 )
 
 func TestOmniRouteClient_ListCombos(t *testing.T) {
@@ -281,5 +286,125 @@ func TestValidatePlan_WriteOpRequiresHuman(t *testing.T) {
 	err = ValidatePlan(planRead)
 	if err != nil {
 		t.Errorf("read op should not require RequiresHuman, got error: %v", err)
+	}
+}
+
+// captureDoctorLog swaps the global zerolog logger with one writing to buf,
+// and RESTORES the original on t.Cleanup (RULES → Tests).
+func captureDoctorLog(t *testing.T) *bytes.Buffer {
+	var buf bytes.Buffer
+	original := log.Logger
+	log.Logger = zerolog.New(&buf)
+	t.Cleanup(func() { log.Logger = original })
+	return &buf
+}
+
+func parseDoctorLogLines(t *testing.T, buf *bytes.Buffer) []map[string]interface{} {
+	t.Helper()
+	var events []map[string]interface{}
+	for _, line := range bytes.Split(buf.Bytes(), []byte("\n")) {
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 {
+			continue
+		}
+		var ev map[string]interface{}
+		if err := json.Unmarshal(line, &ev); err != nil {
+			t.Fatalf("parse log line: %v\nline: %s", err, string(line))
+		}
+		events = append(events, ev)
+	}
+	return events
+}
+
+func findDoctorEvent(events []map[string]interface{}, msg string) map[string]interface{} {
+	for _, ev := range events {
+		if m, ok := ev["message"].(string); ok && m == msg {
+			return ev
+		}
+	}
+	return nil
+}
+
+func TestDoctor_EmitsI2Fields(t *testing.T) {
+	// Mock server returning 200 for combos and health
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/combos":
+			w.Write([]byte(`{"object":"list","data":[{"name":"c","strategy":"p2c","models":[{"model":"m","providerId":"p"}]}]}`))
+		case "/v1/chat/completions":
+			w.Write([]byte(`{"choices":[{"message":{"content":"pong"}}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	buf := captureDoctorLog(t)
+	client := NewOmniRouteClient(server.URL, "test-key")
+
+	_, err := client.ListCombos(context.Background())
+	if err != nil {
+		t.Fatalf("ListCombos: %v", err)
+	}
+	_, err = client.TestModelHealth(context.Background(), "test-model")
+	if err != nil {
+		t.Fatalf("TestModelHealth: %v", err)
+	}
+
+	events := parseDoctorLogLines(t, buf)
+
+	// Assert ListCombos event has I2 fields
+	lcEv := findDoctorEvent(events, "doctor: ListCombos completed")
+	if lcEv == nil {
+		t.Fatal("ListCombos event not found in log")
+	}
+	requiredFields := []string{"provider", "pipeline_id", "request_tokens_est", "response_status", "response_latency_ms"}
+	for _, f := range requiredFields {
+		if _, ok := lcEv[f]; !ok {
+			t.Errorf("ListCombos event missing I2 field %q", f)
+		}
+	}
+	if lcEv["provider"] != "omniroute" {
+		t.Errorf("provider = %v, want omniroute", lcEv["provider"])
+	}
+	if lcEv["pipeline_id"] != "doctor" {
+		t.Errorf("pipeline_id = %v, want doctor", lcEv["pipeline_id"])
+	}
+
+	// Assert TestModelHealth event has I2 fields
+	tmEv := findDoctorEvent(events, "doctor: TestModelHealth completed")
+	if tmEv == nil {
+		t.Fatal("TestModelHealth event not found in log")
+	}
+	for _, f := range requiredFields {
+		if _, ok := tmEv[f]; !ok {
+			t.Errorf("TestModelHealth event missing I2 field %q", f)
+		}
+	}
+}
+
+func TestDoctor_EmitsErrorBodyOnNon200(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		w.Write([]byte(`{"error":"invalid model"}`))
+	}))
+	defer server.Close()
+
+	buf := captureDoctorLog(t)
+	client := NewOmniRouteClient(server.URL, "test-key")
+
+	// ListCombos non-200 should log error_body
+	_, _ = client.ListCombos(context.Background())
+
+	events := parseDoctorLogLines(t, buf)
+	errEv := findDoctorEvent(events, "doctor: ListCombos non-200 response")
+	if errEv == nil {
+		t.Fatal("ListCombos non-200 event not found in log")
+	}
+	if eb, ok := errEv["error_body"]; !ok {
+		t.Error("error_body missing from non-200 event")
+	} else if s, ok := eb.(string); !ok || s == "" {
+		t.Errorf("error_body empty or not string: %v", eb)
 	}
 }
