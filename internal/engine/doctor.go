@@ -64,15 +64,18 @@ func NewOmniRouteClient(baseURL, apiKey string) *OmniRouteClient {
 
 // Combo represents an OmniRoute combo.
 type Combo struct {
-	Name     string        `json:"name"`
-	Strategy string        `json:"strategy"`
-	Models   []ComboModel  `json:"models"`
+	Name         string          `json:"name"`
+	Strategy     string          `json:"strategy"`
+	Models       []ComboModel    `json:"models"`
+	Capabilities map[string]bool `json:"capabilities,omitempty"`
 }
 
 // ComboModel represents a model in a combo.
 type ComboModel struct {
-	ProviderID string `json:"providerId"`
-	Model      string `json:"model"`
+	Kind          string `json:"kind,omitempty"`
+	ProviderID    string `json:"providerId"`
+	Model         string `json:"model"`
+	AccountPinned bool   `json:"accountPinned"`
 }
 
 // ListCombos fetches all combos from OmniRoute.
@@ -211,11 +214,23 @@ func (c *OmniRouteClient) TestModelHealth(ctx context.Context, model string) (bo
 	// Healthy ONLY if 200. 4xx/5xx are unhealthy (400 = invalid model).
 	healthy := resp.StatusCode == http.StatusOK
 
-	// Read error body for non-200 responses (I2 requirement)
+	// Read error body for non-200 responses (I2). A read failure is EVIDENCE,
+	// not an outcome: health is decided on StatusCode, so a partial body
+	// degrades the record and never changes it (precedent v1.141.2).
 	var errorBody string
 	if !healthy {
-		if errBody, err := io.ReadAll(resp.Body); err == nil {
-			errorBody = string(errBody)
+		errBody, readErr := io.ReadAll(resp.Body)
+		errorBody = string(errBody)
+		if readErr != nil {
+			log.Warn().
+				Str("provider", "omniroute").
+				Str("pipeline_id", "doctor").
+				Str("method", "POST").
+				Str("url", url).
+				Str("model", model).
+				Int("response_status", resp.StatusCode).
+				Err(readErr).
+				Msg("doctor: health response body error (partial body recorded)")
 		}
 	}
 
@@ -283,7 +298,7 @@ func ValidatePlan(plan *DoctorPlan) error {
 		OpGetCombo:        true,
 		OpAlertOwner:      true,
 		OpRemoveFromCombo: true, // requires approval (G3.2)
-		OpAddToCombo:      true,  // requires approval (G3.2)
+		OpAddToCombo:      true, // requires approval (G3.2)
 	}
 
 	writeOps := map[DoctorOperation]bool{

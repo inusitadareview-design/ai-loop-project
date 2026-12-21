@@ -34,13 +34,13 @@ func TestOmniRouteClient_ListCombos(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	
+
 	client := NewOmniRouteClient(server.URL, "test-key")
 	combos, err := client.ListCombos(context.Background())
 	if err != nil {
 		t.Fatalf("ListCombos failed: %v", err)
 	}
-	
+
 	if len(combos) != 1 {
 		t.Errorf("expected 1 combo, got %d", len(combos))
 	}
@@ -61,7 +61,7 @@ func TestOmniRouteClient_TestModelHealth(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	
+
 	client := NewOmniRouteClient(server.URL, "test-key")
 	healthy, err := client.TestModelHealth(context.Background(), "test-model")
 	if err != nil {
@@ -80,21 +80,21 @@ func TestOmniRouteClient_TestModelHealth_RateLimit(t *testing.T) {
 		w.Write([]byte(`{"choices": [{"message": {"content": "pong"}}]}`))
 	}))
 	defer server.Close()
-	
+
 	client := NewOmniRouteClient(server.URL, "test-key")
-	
+
 	// First call should succeed
 	_, err := client.TestModelHealth(context.Background(), "test-model")
 	if err != nil {
 		t.Fatalf("first call failed: %v", err)
 	}
-	
+
 	// Second call within rate limit window should fail
 	_, err = client.TestModelHealth(context.Background(), "test-model")
 	if err == nil {
 		t.Error("expected rate limit error, got nil")
 	}
-	
+
 	if callCount != 1 {
 		t.Errorf("expected 1 HTTP call (rate limited), got %d", callCount)
 	}
@@ -134,7 +134,7 @@ func TestValidateDiversification(t *testing.T) {
 			wantErr: true,
 		},
 	}
-	
+
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			err := ValidateDiversification(tt.combo)
@@ -167,7 +167,7 @@ func TestValidateMinModels(t *testing.T) {
 			wantErr: true,
 		},
 	}
-	
+
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			err := ValidateMinModels(tt.combo)
@@ -199,7 +199,7 @@ func TestValidatePlan(t *testing.T) {
 			wantErr: true,
 		},
 	}
-	
+
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			err := ValidatePlan(tt.plan)
@@ -406,5 +406,95 @@ func TestDoctor_EmitsErrorBodyOnNon200(t *testing.T) {
 		t.Error("error_body missing from non-200 event")
 	} else if s, ok := eb.(string); !ok || s == "" {
 		t.Errorf("error_body empty or not string: %v", eb)
+	}
+}
+
+func TestListCombos_PreservesEveryFieldTheAPISent(t *testing.T) {
+	// Payload measured from the real OmniRoute API (probe P, 2026-12-21).
+	const payload = `{"object":"list","data":[{"name":"loop-writer","strategy":"p2c","models":[{"kind":"model","model":"groq/openai/gpt-oss-120b","providerId":"groq","accountPinned":true}],"capabilities":{"multimodal":false,"reasoning":true,"caching":false}}]}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(payload))
+	}))
+	defer server.Close()
+
+	client := NewOmniRouteClient(server.URL, "test-key")
+	combos, err := client.ListCombos(context.Background())
+	if err != nil {
+		t.Fatalf("ListCombos: %v", err)
+	}
+	if len(combos) != 1 {
+		t.Fatalf("combos = %d, want 1", len(combos))
+	}
+
+	// Re-marshal: a field the struct drops cannot survive the round-trip.
+	out, err := json.Marshal(combos[0])
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var top map[string]interface{}
+	if err := json.Unmarshal(out, &top); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	caps, ok := top["capabilities"].(map[string]interface{})
+	if !ok {
+		t.Errorf("capabilities lost in round-trip: %s", out)
+	} else if caps["reasoning"] != true {
+		t.Errorf("capabilities.reasoning = %v, want true", caps["reasoning"])
+	}
+	models, ok := top["models"].([]interface{})
+	if !ok || len(models) != 1 {
+		t.Fatalf("models lost in round-trip: %s", out)
+	}
+	m0 := models[0].(map[string]interface{})
+	if m0["kind"] != "model" {
+		t.Errorf("models[0].kind = %v, want model", m0["kind"])
+	}
+	if m0["accountPinned"] != true {
+		t.Errorf("models[0].accountPinned = %v, want true", m0["accountPinned"])
+	}
+}
+
+func TestTestModelHealth_TruncatedBodyWarns(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			t.Errorf("hijack unsupported")
+			return
+		}
+		conn, _, err := hj.Hijack()
+		if err != nil {
+			t.Errorf("hijack: %v", err)
+			return
+		}
+		defer conn.Close()
+		conn.Write([]byte("HTTP/1.1 400 Bad Request\r\nContent-Length: 100\r\nContent-Type: application/json\r\n\r\n{\"e\":"))
+	}))
+	defer server.Close()
+
+	buf := captureDoctorLog(t)
+	client := NewOmniRouteClient(server.URL, "test-key")
+	healthy, err := client.TestModelHealth(context.Background(), "trunc-model")
+
+	// Outcome is decided by StatusCode; a partial body must not change it.
+	if err != nil {
+		t.Errorf("a partial body escalated to an error: %v", err)
+	}
+	if healthy {
+		t.Errorf("healthy = true on HTTP 400")
+	}
+
+	events := parseDoctorLogLines(t, buf)
+	n := 0
+	for _, ev := range events {
+		if m, ok := ev["message"].(string); ok && m == "doctor: health response body error (partial body recorded)" {
+			n++
+			if e, ok := ev["error"].(string); !ok || e == "" {
+				t.Errorf("body-error warn carries no cause: %v", ev["error"])
+			}
+		}
+	}
+	if n != 1 {
+		t.Errorf("want exactly 1 body-error warn, got %d", n)
 	}
 }
