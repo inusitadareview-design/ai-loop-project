@@ -23,9 +23,6 @@ const (
 	OpTestModel       DoctorOperation = "test_model"
 	OpListCombos      DoctorOperation = "list_combos"
 	OpGetCombo        DoctorOperation = "get_combo"
-	OpAlertOwner      DoctorOperation = "alert_owner"
-	OpRemoveFromCombo DoctorOperation = "remove_from_combo" // requires approval (G3.2)
-	OpAddToCombo      DoctorOperation = "add_to_combo"      // requires approval (G3.2)
 )
 
 // DoctorPlan represents a structured remediation plan from the Doctor.
@@ -296,14 +293,9 @@ func ValidatePlan(plan *DoctorPlan) error {
 		OpTestModel:       true,
 		OpListCombos:      true,
 		OpGetCombo:        true,
-		OpAlertOwner:      true,
-		OpRemoveFromCombo: true, // requires approval (G3.2)
-		OpAddToCombo:      true, // requires approval (G3.2)
 	}
 
 	writeOps := map[DoctorOperation]bool{
-		OpRemoveFromCombo: true,
-		OpAddToCombo:      true,
 	}
 
 	for _, op := range plan.Operations {

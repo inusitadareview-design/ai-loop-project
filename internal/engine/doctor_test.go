@@ -187,7 +187,7 @@ func TestValidatePlan(t *testing.T) {
 		{
 			name: "allowed operations",
 			plan: &DoctorPlan{
-				Operations: []DoctorOperation{OpListCombos, OpTestModel, OpAlertOwner},
+				Operations: []DoctorOperation{OpListCombos, OpTestModel},
 			},
 			wantErr: false,
 		},
@@ -260,17 +260,6 @@ func TestValidatePlan_WriteOpRequiresHuman(t *testing.T) {
 
 	// Caso 1: write op SEM RequiresHuman — deve FALHAR
 	planNoHuman := &DoctorPlan{
-		Operations:    []DoctorOperation{OpRemoveFromCombo},
-		RequiresHuman: false,
-	}
-	err := ValidatePlan(planNoHuman)
-	if err == nil {
-		t.Error("expected error for write op without RequiresHuman, got nil")
-	}
-
-	// Caso 2: write op COM RequiresHuman — deve PASSAR
-	planWithHuman := &DoctorPlan{
-		Operations:    []DoctorOperation{OpRemoveFromCombo},
 		RequiresHuman: true,
 	}
 	err = ValidatePlan(planWithHuman)
