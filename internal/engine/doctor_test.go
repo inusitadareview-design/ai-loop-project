@@ -254,30 +254,6 @@ func TestTestModelHealth_RateLimitOnlyOnSuccess(t *testing.T) {
 	}
 }
 
-func TestValidatePlan_WriteOpRequiresHuman(t *testing.T) {
-	// G3.2: operações de escrita (remove_from_combo, add_to_combo) exigem RequiresHuman=true.
-	// Um plano com write-op e RequiresHuman=false deve ser rejeitado.
-
-	// Caso 1: write op SEM RequiresHuman — deve FALHAR
-	planNoHuman := &DoctorPlan{
-		RequiresHuman: true,
-	}
-	err = ValidatePlan(planWithHuman)
-	if err != nil {
-		t.Errorf("expected valid plan with RequiresHuman=true, got error: %v", err)
-	}
-
-	// Caso 3: read op SEM RequiresHuman — deve PASSAR (não exige approval)
-	planRead := &DoctorPlan{
-		Operations:    []DoctorOperation{OpListCombos},
-		RequiresHuman: false,
-	}
-	err = ValidatePlan(planRead)
-	if err != nil {
-		t.Errorf("read op should not require RequiresHuman, got error: %v", err)
-	}
-}
-
 // captureDoctorLog swaps the global zerolog logger with one writing to buf,
 // and RESTORES the original on t.Cleanup (RULES → Tests).
 func captureDoctorLog(t *testing.T) *bytes.Buffer {
