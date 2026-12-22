@@ -179,32 +179,67 @@ func TestValidateMinModels(t *testing.T) {
 }
 
 func TestValidatePlan(t *testing.T) {
+	// Each case pins the EXACT error text, not a boolean: a mutant that returns
+	// a different refusal must die. The three removed operations are named by
+	// STRING so the test compiles against the pre-narrowing production too,
+	// which is what makes the RED measurable (G5.6).
 	tests := []struct {
-		name    string
-		plan    *DoctorPlan
-		wantErr bool
+		name        string
+		plan        *DoctorPlan
+		wantErrText string
 	}{
 		{
 			name: "allowed operations",
 			plan: &DoctorPlan{
 				Operations: []DoctorOperation{OpListCombos, OpTestModel},
 			},
-			wantErr: false,
+			wantErrText: "",
 		},
 		{
 			name: "forbidden operation",
 			plan: &DoctorPlan{
 				Operations: []DoctorOperation{DoctorOperation("upgrade_to_paid")},
 			},
-			wantErr: true,
+			wantErrText: `operation "upgrade_to_paid" not in allowlist (G2.3 violation)`,
+		},
+		{
+			name: "removed_op_alert_owner_refused",
+			plan: &DoctorPlan{
+				Operations: []DoctorOperation{DoctorOperation("alert_owner")},
+			},
+			wantErrText: `operation "alert_owner" not in allowlist (G2.3 violation)`,
+		},
+		{
+			name: "removed_op_remove_from_combo_refused",
+			plan: &DoctorPlan{
+				Operations: []DoctorOperation{DoctorOperation("remove_from_combo")},
+			},
+			wantErrText: `operation "remove_from_combo" not in allowlist (G2.3 violation)`,
+		},
+		{
+			name: "removed_op_add_to_combo_refused",
+			plan: &DoctorPlan{
+				Operations: []DoctorOperation{DoctorOperation("add_to_combo")},
+			},
+			wantErrText: `operation "add_to_combo" not in allowlist (G2.3 violation)`,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			err := ValidatePlan(tt.plan)
-			if (err != nil) != tt.wantErr {
-				t.Errorf("ValidatePlan() error = %v, wantErr %v", err, tt.wantErr)
+			if tt.wantErrText == "" {
+				if err != nil {
+					t.Errorf("ValidatePlan() unexpected error = %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Errorf("ValidatePlan() ACCEPTED a refused operation: want %q, got nil", tt.wantErrText)
+				return
+			}
+			if err.Error() != tt.wantErrText {
+				t.Errorf("ValidatePlan() error = %q, want %q", err.Error(), tt.wantErrText)
 			}
 		})
 	}
