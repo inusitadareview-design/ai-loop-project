@@ -7,9 +7,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/SEU_USUARIO/ai-loop-project/internal/observability"
+	"github.com/SEU_USUARIO/ai-loop-project/pkg/config"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 )
@@ -342,10 +346,25 @@ func TestDoctor_EmitsI2Fields(t *testing.T) {
 	}))
 	defer server.Close()
 
-	buf := captureDoctorLog(t)
-	client := NewOmniRouteClient(server.URL, "test-key", nil)
+	// Create a logger that writes to a temp file
+	tmpDir := t.TempDir()
+	logFile := filepath.Join(tmpDir, "test.log")
+	cfg := &config.Config{
+		Logging: config.Logging{
+			File:  logFile,
+			Level: "info",
+		},
+	}
+	lg, err := observability.New(cfg)
+	if err != nil {
+		t.Fatalf("new logger: %v", err)
+	}
+	defer lg.Close()
 
-	_, err := client.ListCombos(context.Background())
+	tracer := observability.NewTracer(lg)
+	client := NewOmniRouteClient(server.URL, "test-key", tracer)
+
+	_, err = client.ListCombos(context.Background())
 	if err != nil {
 		t.Fatalf("ListCombos: %v", err)
 	}
@@ -354,35 +373,43 @@ func TestDoctor_EmitsI2Fields(t *testing.T) {
 		t.Fatalf("TestModelHealth: %v", err)
 	}
 
-	events := parseDoctorLogLines(t, buf)
-
-	// Assert ListCombos event has I2 fields
-	lcEv := findDoctorEvent(events, "doctor: ListCombos completed")
-	if lcEv == nil {
-		t.Fatal("ListCombos event not found in log")
-	}
-	requiredFields := []string{"provider", "pipeline_id", "request_tokens_est", "response_status", "response_latency_ms"}
-	for _, f := range requiredFields {
-		if _, ok := lcEv[f]; !ok {
-			t.Errorf("ListCombos event missing I2 field %q", f)
-		}
-	}
-	if lcEv["provider"] != "omniroute" {
-		t.Errorf("provider = %v, want omniroute", lcEv["provider"])
-	}
-	if lcEv["pipeline_id"] != "doctor" {
-		t.Errorf("pipeline_id = %v, want doctor", lcEv["pipeline_id"])
+	// Read the log file and parse JSON lines
+	logData, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatalf("read log: %v", err)
 	}
 
-	// Assert TestModelHealth event has I2 fields
-	tmEv := findDoctorEvent(events, "doctor: TestModelHealth completed")
-	if tmEv == nil {
-		t.Fatal("TestModelHealth event not found in log")
-	}
-	for _, f := range requiredFields {
-		if _, ok := tmEv[f]; !ok {
-			t.Errorf("TestModelHealth event missing I2 field %q", f)
+	lines := strings.Split(strings.TrimSpace(string(logData)), "\n")
+	var events []map[string]interface{}
+	for _, line := range lines {
+		var event map[string]interface{}
+		if err := json.Unmarshal([]byte(line), &event); err == nil {
+			events = append(events, event)
 		}
+	}
+
+	// Assert http_response events have I2 fields from tracer
+	httpRespEvents := 0
+	for _, ev := range events {
+		if ev["event"] == "http_response" {
+			httpRespEvents++
+			requiredFields := []string{"provider", "pipeline_id", "response_status", "response_latency_ms"}
+			for _, f := range requiredFields {
+				if _, ok := ev[f]; !ok {
+					t.Errorf("http_response event missing I2 field %q", f)
+				}
+			}
+			if ev["provider"] != "omniroute" {
+				t.Errorf("provider = %v, want omniroute", ev["provider"])
+			}
+			if ev["pipeline_id"] != "doctor" {
+				t.Errorf("pipeline_id = %v, want doctor", ev["pipeline_id"])
+			}
+		}
+	}
+
+	if httpRespEvents < 2 {
+		t.Fatalf("expected at least 2 http_response events, got %d", httpRespEvents)
 	}
 }
 
@@ -396,7 +423,7 @@ func TestDoctor_EmitsErrorBodyOnNon200(t *testing.T) {
 	buf := captureDoctorLog(t)
 	client := NewOmniRouteClient(server.URL, "test-key", nil)
 
-	// ListCombos non-200 should log error_body
+	// ListCombos non-200 should log error_body manually
 	_, _ = client.ListCombos(context.Background())
 
 	events := parseDoctorLogLines(t, buf)

@@ -8,12 +8,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/SEU_USUARIO/ai-loop-project/internal/observability"
 	"io"
 	"net/http"
 	"sync"
 	"time"
 
+	"github.com/SEU_USUARIO/ai-loop-project/internal/observability"
 	"github.com/rs/zerolog/log"
 )
 
@@ -114,16 +114,6 @@ func (c *OmniRouteClient) ListCombos(ctx context.Context) ([]Combo, error) {
 		return nil, fmt.Errorf("http request: %w", err)
 	}
 	defer resp.Body.Close()
-
-	log.Info().
-		Str("provider", "omniroute").
-		Str("pipeline_id", "doctor").
-		Str("method", "GET").
-		Str("url", url).
-		Int("request_tokens_est", 0).
-		Int("response_status", resp.StatusCode).
-		Int64("response_latency_ms", latency).
-		Msg("doctor: ListCombos completed")
 
 	if resp.StatusCode != http.StatusOK {
 		body, errRead := io.ReadAll(resp.Body)
@@ -245,20 +235,19 @@ func (c *OmniRouteClient) TestModelHealth(ctx context.Context, model string) (bo
 		}
 	}
 
-	// Emit structured log with conditional error_body
-	evt := log.Info().
-		Str("provider", "omniroute").
-		Str("pipeline_id", "doctor").
-		Str("method", "POST").
-		Str("url", url).
-		Str("model", model).
-		Int("request_tokens_est", len(body)/4).
-		Int("response_status", resp.StatusCode).
-		Int64("response_latency_ms", latency)
+	// Emit error_body for non-200 responses (I2)
 	if errorBody != "" {
-		evt = evt.Str("error_body", errorBody)
+		log.Error().
+			Str("provider", "omniroute").
+			Str("pipeline_id", "doctor").
+			Str("method", "POST").
+			Str("url", url).
+			Str("model", model).
+			Int("response_status", resp.StatusCode).
+			Int64("response_latency_ms", latency).
+			Str("error_body", errorBody).
+			Msg("doctor: TestModelHealth non-200 response")
 	}
-	evt.Msg("doctor: TestModelHealth completed")
 
 	// Update rate limit timestamp ONLY on successful request.
 	if healthy {
@@ -318,8 +307,7 @@ func DiagnoseFailure(ctx context.Context, stageID string, err error) (*DoctorPla
 	return plan, nil
 }
 
-// ValidatePlan checks that all operations in the plan are allowed (G2.3) AND
-// that write operations (remove_from_combo, add_to_combo) require RequiresHuman=true (G3.2).
+// ValidatePlan checks that all operations in the plan are allowed (G2.3).
 func ValidatePlan(plan *DoctorPlan) error {
 	allowed := map[DoctorOperation]bool{
 		OpTestModel:  true,
@@ -327,15 +315,9 @@ func ValidatePlan(plan *DoctorPlan) error {
 		OpGetCombo:   true,
 	}
 
-	writeOps := map[DoctorOperation]bool{}
-
 	for _, op := range plan.Operations {
 		if !allowed[op] {
 			return fmt.Errorf("operation %q not in allowlist (G2.3 violation)", op)
-		}
-		// G3.2: write operations require human approval.
-		if writeOps[op] && !plan.RequiresHuman {
-			return fmt.Errorf("operation %q requires RequiresHuman=true (G3.2 violation)", op)
 		}
 	}
 
