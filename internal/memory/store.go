@@ -708,6 +708,7 @@ func (s *Store) GetCostBreakdown(ctx context.Context) (*CostBreakdown, error) {
 			continue
 		}
 		path := filepath.Join(s.basePath, entry.Name())
+		// #nosec G304 -- path is the boot-configured basePath joined with an os.ReadDir entry name; no request input
 		f, err := os.Open(path)
 		if err != nil {
 			continue
@@ -763,7 +764,9 @@ func (s *Store) GetCostBreakdown(ctx context.Context) (*CostBreakdown, error) {
 				providerCounts[provider]++
 			}
 		}
-		f.Close()
+		if err := f.Close(); err != nil {
+			log.Warn().Err(err).Str("file", path).Msg("memory: cost breakdown: close failed")
+		}
 	}
 
 	toEntries := func(costs map[string]float64, counts map[string]int) []CostBreakdownEntry {
@@ -791,6 +794,7 @@ func (s *Store) GetCostBreakdown(ctx context.Context) (*CostBreakdown, error) {
 			continue
 		}
 		path := filepath.Join(s.basePath, entry.Name())
+		// #nosec G304 -- path is the boot-configured basePath joined with an os.ReadDir entry name; no request input
 		f, err := os.Open(path)
 		if err != nil {
 			continue
@@ -827,7 +831,9 @@ func (s *Store) GetCostBreakdown(ctx context.Context) (*CostBreakdown, error) {
 				}
 			}
 		}
-		f.Close()
+		if err := f.Close(); err != nil {
+			log.Warn().Err(err).Str("file", path).Msg("memory: cost breakdown: close failed")
+		}
 	}
 
 	// Convert map to sorted slice
