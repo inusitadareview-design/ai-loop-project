@@ -2558,3 +2558,77 @@ func TestSaveDraft_TightensExistingPaths(t *testing.T) {
 		}
 	})
 }
+
+// TestEngine_Run_Healing proves the 20b call site: a failed stage persists a
+// pending plan only when healing.enabled is true (G3.2, G6.1).
+func TestEngine_Run_Healing(t *testing.T) {
+	cases := []struct {
+		name    string
+		healing *Healing
+		want    int
+	}{
+		{"enabled", &Healing{Enabled: true}, 1},
+		{"absent", nil, 0},
+		{"explicit_false", &Healing{Enabled: false}, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			hits := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				hits++
+				w.WriteHeader(http.StatusBadRequest)
+			}))
+			defer srv.Close()
+
+			store, err := memory.NewStore(t.TempDir())
+			if err != nil {
+				t.Fatalf("new store: %v", err)
+			}
+			eng, _ := newTestEngineWithRealRouter(t, srv.URL)
+			eng.SetStore(store)
+			eng.SetOutputsDir(t.TempDir())
+
+			p := makePipelineForGenerate("healing_"+tc.name, "will_fail", "out")
+			p.Healing = tc.healing
+
+			if _, err := eng.Run(context.Background(), p); err == nil {
+				t.Fatal("expected stage failure, got nil")
+			}
+			if hits == 0 {
+				t.Fatal("provider never called: the stage failed for another reason")
+			}
+
+			events, err := store.LastN(context.Background(), p.Name, 50)
+			if err != nil {
+				t.Fatalf("read events: %v", err)
+			}
+			failed, plans := 0, 0
+			for _, ev := range events {
+				switch ev.Type {
+				case "stage_failed":
+					failed++
+				case "healing_plan_pending":
+					plans++
+					if d, _ := ev.Data["diagnosis"].(string); !strings.Contains(d, "will_fail") {
+						t.Errorf("diagnosis = %q, want stage id", d)
+					}
+					if ops, _ := ev.Data["operations"].([]interface{}); len(ops) != 2 {
+						t.Errorf("operations = %v, want 2", ev.Data["operations"])
+					}
+					if m, _ := ev.Data["target_model"].(string); m != p.Model.Preferred {
+						t.Errorf("target_model = %q, want %q", m, p.Model.Preferred)
+					}
+					if h, _ := ev.Data["requires_human"].(bool); !h {
+						t.Error("requires_human = false, want true")
+					}
+				}
+			}
+			if failed != 1 {
+				t.Errorf("stage_failed events = %d, want 1", failed)
+			}
+			if plans != tc.want {
+				t.Errorf("healing_plan_pending events = %d, want %d", plans, tc.want)
+			}
+		})
+	}
+}

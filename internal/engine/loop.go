@@ -390,6 +390,40 @@ func (e *Engine) Run(ctx context.Context, p *Pipeline) (*PipelineResult, error) 
 				},
 			})
 
+			// 20b: if healing is enabled, generate a deterministic remediation plan
+			// and persist it as a pending event for the venue dashboard (G3.2).
+			// Default-off (G6.1): absent healing block or enabled:false = byte-identical behaviour.
+			if p.Healing != nil && p.Healing.Enabled {
+				plan, diagErr := DiagnoseFailure(ctx, stage.ID, err)
+				if diagErr != nil {
+					log.Warn().
+						Str("pipeline", p.Name).
+						Str("stage", stage.ID).
+						Err(diagErr).
+						Msg("engine: healing diagnosis failed; continuing without plan")
+				} else {
+					// D2: TargetModel comes from pipeline YAML's preferred model.
+					// NOTE: this may be an OmniRoute combo alias (e.g. "loop-writer"),
+					// not a resolved model ID. Combo -> model resolution is work for
+					// the LLM Doctor (v1.1), not the deterministic call site.
+					plan.TargetModel = p.Model.Preferred
+					e.recordEvent(ctx, memory.Event{
+						ID:         fmt.Sprintf("%s-%s-healing-%d", p.Name, stage.ID, time.Now().UnixNano()),
+						PipelineID: p.Name,
+						StageID:    stage.ID,
+						Type:       "healing_plan_pending",
+						Timestamp:  time.Now().Unix(),
+						Data: map[string]interface{}{
+							"diagnosis":      plan.Diagnosis,
+							"operations":     plan.Operations,
+							"requires_human": plan.RequiresHuman,
+							"target_combo":   plan.TargetCombo,
+							"target_model":   plan.TargetModel,
+						},
+					})
+				}
+			}
+
 			return result, result.Error
 		}
 
