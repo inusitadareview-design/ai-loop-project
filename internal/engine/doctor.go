@@ -4,6 +4,7 @@
 package engine
 
 import (
+	"github.com/SEU_USUARIO/ai-loop-project/internal/observability"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -39,6 +40,7 @@ type OmniRouteClient struct {
 	baseURL    string
 	apiKey     string
 	httpClient *http.Client
+	tracer     *observability.Tracer
 
 	// Rate limiting: track last successful health check per model.
 	mu              sync.Mutex
@@ -47,13 +49,25 @@ type OmniRouteClient struct {
 }
 
 // NewOmniRouteClient creates a new OmniRoute API client.
-func NewOmniRouteClient(baseURL, apiKey string) *OmniRouteClient {
+func NewOmniRouteClient(baseURL, apiKey string, tracer *observability.Tracer) *OmniRouteClient {
+	base := &http.Client{
+		Timeout: 30 * time.Second,
+	}
+
+	var transport http.RoundTripper = base.Transport
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
+	if tracer != nil {
+		transport = tracer.WrapTransport(transport, "omniroute")
+	}
+	base.Transport = transport
+
 	return &OmniRouteClient{
-		baseURL: baseURL,
-		apiKey:  apiKey,
-		httpClient: &http.Client{
-			Timeout: 30 * time.Second,
-		},
+		baseURL:         baseURL,
+		apiKey:          apiKey,
+		httpClient:      base,
+		tracer:          tracer,
 		lastHealthCheck: make(map[string]time.Time),
 		minInterval:     1 * time.Minute,
 	}
@@ -79,6 +93,7 @@ type ComboModel struct {
 func (c *OmniRouteClient) ListCombos(ctx context.Context) ([]Combo, error) {
 	url := fmt.Sprintf("%s/api/v1/combos", c.baseURL)
 
+	ctx = observability.WithPipelineID(ctx, "doctor")
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		return nil, fmt.Errorf("create request: %w", err)
@@ -184,6 +199,7 @@ func (c *OmniRouteClient) TestModelHealth(ctx context.Context, model string) (bo
 	}
 
 	start := time.Now()
+	ctx = observability.WithPipelineID(ctx, "doctor")
 	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(body))
 	if err != nil {
 		return false, fmt.Errorf("create request: %w", err)
@@ -284,6 +300,24 @@ func ValidateMinModels(combo *Combo) error {
 		return fmt.Errorf("combo has %d models, minimum is 2", len(combo.Models))
 	}
 	return nil
+}
+
+// DiagnoseFailure produces a deterministic remediation plan for a failed stage.
+// This is a constructor, not an LLM call; the call site LLM is planned for v1.1.
+func DiagnoseFailure(ctx context.Context, stageID string, err error) (*DoctorPlan, error) {
+	if ctx.Err() != nil {
+		return nil, fmt.Errorf("diagnose failure: %w", ctx.Err())
+	}
+	diagnosis := fmt.Sprintf("Stage %q failed: %v", stageID, err)
+	plan := &DoctorPlan{
+		Diagnosis:     diagnosis,
+		Operations:    []DoctorOperation{OpListCombos, OpTestModel},
+		RequiresHuman: true, // G3.2: plan proposing operations requires human approval
+	}
+	if validateErr := ValidatePlan(plan); validateErr != nil {
+		return nil, fmt.Errorf("diagnose failure: generated plan invalid: %w", validateErr)
+	}
+	return plan, nil
 }
 
 // ValidatePlan checks that all operations in the plan are allowed (G2.3) AND

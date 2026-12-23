@@ -406,3 +406,55 @@ func TestPipeline_StageByID(t *testing.T) {
 		t.Errorf("StageByID(nonexistent) = %v, want nil", stage)
 	}
 }
+
+func TestLoadPipeline_HealingBlock(t *testing.T) {
+	t.Run("present", func(t *testing.T) {
+		dir := t.TempDir()
+		yamlContent := `name: healing_probe
+description: test healing block
+stages:
+  - id: s1
+    action: generate
+    prompt_file: p.md
+    output_key: out
+healing:
+  enabled: true
+`
+		path := filepath.Join(dir, "healing_probe.yaml")
+		if err := os.WriteFile(path, []byte(yamlContent), 0644); err != nil {
+			t.Fatal(err)
+		}
+		p, err := LoadPipeline(context.Background(), path)
+		if err != nil {
+			t.Fatalf("LoadPipeline failed: %v", err)
+		}
+		if p.Healing == nil {
+			t.Fatal("Healing is nil, want non-nil")
+		}
+		if !p.Healing.Enabled {
+			t.Error("Healing.Enabled = false, want true")
+		}
+	})
+	t.Run("absent", func(t *testing.T) {
+		dir := t.TempDir()
+		yamlContent := `name: no_healing_probe
+description: no healing block
+stages:
+  - id: s1
+    action: generate
+    prompt_file: p.md
+    output_key: out
+`
+		path := filepath.Join(dir, "no_healing_probe.yaml")
+		if err := os.WriteFile(path, []byte(yamlContent), 0644); err != nil {
+			t.Fatal(err)
+		}
+		p, err := LoadPipeline(context.Background(), path)
+		if err != nil {
+			t.Fatalf("LoadPipeline failed: %v", err)
+		}
+		if p.Healing != nil {
+			t.Errorf("Healing = %+v, want nil when absent", p.Healing)
+		}
+	})
+}

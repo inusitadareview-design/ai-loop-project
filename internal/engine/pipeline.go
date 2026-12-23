@@ -30,6 +30,7 @@ type Pipeline struct {
 	// v1.138.1: the same valve settings.yaml has. omitempty keeps the API response
 	// byte-identical when absent (G6.1); both tag sets per RULES -> Serialization.
 	LimitsOverride map[string]int64 `yaml:"limits_override,omitempty" json:"limits_override,omitempty"`
+	Healing        *Healing         `yaml:"healing,omitempty" json:"healing,omitempty"`
 }
 
 // Schedule defines when the pipeline should be triggered by the scheduler.
@@ -84,6 +85,12 @@ type Memory struct {
 	Enabled           bool `yaml:"enabled" json:"enabled"`
 	StoreOutputs      bool `yaml:"store_outputs" json:"store_outputs"`
 	CompressAfterRuns int  `yaml:"compress_after_runs" json:"compress_after_runs"`
+}
+
+// Healing configures self-healing behaviour (Sprint 20b).
+// Default-off per G6.1; absent = current behaviour (no healing).
+type Healing struct {
+	Enabled bool `yaml:"enabled" json:"enabled"`
 }
 
 // LoadPipeline reads and validates a pipeline YAML file.

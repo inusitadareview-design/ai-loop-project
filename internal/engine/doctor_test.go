@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/rs/zerolog"
@@ -35,7 +37,7 @@ func TestOmniRouteClient_ListCombos(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := NewOmniRouteClient(server.URL, "test-key")
+	client := NewOmniRouteClient(server.URL, "test-key", nil)
 	combos, err := client.ListCombos(context.Background())
 	if err != nil {
 		t.Fatalf("ListCombos failed: %v", err)
@@ -62,7 +64,7 @@ func TestOmniRouteClient_TestModelHealth(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := NewOmniRouteClient(server.URL, "test-key")
+	client := NewOmniRouteClient(server.URL, "test-key", nil)
 	healthy, err := client.TestModelHealth(context.Background(), "test-model")
 	if err != nil {
 		t.Fatalf("TestModelHealth failed: %v", err)
@@ -81,7 +83,7 @@ func TestOmniRouteClient_TestModelHealth_RateLimit(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := NewOmniRouteClient(server.URL, "test-key")
+	client := NewOmniRouteClient(server.URL, "test-key", nil)
 
 	// First call should succeed
 	_, err := client.TestModelHealth(context.Background(), "test-model")
@@ -256,7 +258,7 @@ func TestTestModelHealth_400IsUnhealthy(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := NewOmniRouteClient(server.URL, "test-key")
+	client := NewOmniRouteClient(server.URL, "test-key", nil)
 	healthy, err := client.TestModelHealth(context.Background(), "invalid-model")
 	if err != nil {
 		t.Fatalf("TestModelHealth failed: %v", err)
@@ -276,7 +278,7 @@ func TestTestModelHealth_RateLimitOnlyOnSuccess(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := NewOmniRouteClient(server.URL, "test-key")
+	client := NewOmniRouteClient(server.URL, "test-key", nil)
 
 	// Primeira chamada falha (unhealthy) — NÃO deve atualizar rate limit
 	_, _ = client.TestModelHealth(context.Background(), "test-model")
@@ -341,7 +343,7 @@ func TestDoctor_EmitsI2Fields(t *testing.T) {
 	defer server.Close()
 
 	buf := captureDoctorLog(t)
-	client := NewOmniRouteClient(server.URL, "test-key")
+	client := NewOmniRouteClient(server.URL, "test-key", nil)
 
 	_, err := client.ListCombos(context.Background())
 	if err != nil {
@@ -392,7 +394,7 @@ func TestDoctor_EmitsErrorBodyOnNon200(t *testing.T) {
 	defer server.Close()
 
 	buf := captureDoctorLog(t)
-	client := NewOmniRouteClient(server.URL, "test-key")
+	client := NewOmniRouteClient(server.URL, "test-key", nil)
 
 	// ListCombos non-200 should log error_body
 	_, _ = client.ListCombos(context.Background())
@@ -418,7 +420,7 @@ func TestListCombos_PreservesEveryFieldTheAPISent(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := NewOmniRouteClient(server.URL, "test-key")
+	client := NewOmniRouteClient(server.URL, "test-key", nil)
 	combos, err := client.ListCombos(context.Background())
 	if err != nil {
 		t.Fatalf("ListCombos: %v", err)
@@ -473,7 +475,7 @@ func TestTestModelHealth_TruncatedBodyWarns(t *testing.T) {
 	defer server.Close()
 
 	buf := captureDoctorLog(t)
-	client := NewOmniRouteClient(server.URL, "test-key")
+	client := NewOmniRouteClient(server.URL, "test-key", nil)
 	healthy, err := client.TestModelHealth(context.Background(), "trunc-model")
 
 	// Outcome is decided by StatusCode; a partial body must not change it.
@@ -496,5 +498,41 @@ func TestTestModelHealth_TruncatedBodyWarns(t *testing.T) {
 	}
 	if n != 1 {
 		t.Errorf("want exactly 1 body-error warn, got %d", n)
+	}
+}
+
+func TestDiagnoseFailure_DeterministicPlan(t *testing.T) {
+	ctx := context.Background()
+	plan, err := DiagnoseFailure(ctx, "write_article", fmt.Errorf("provider timeout"))
+	if err != nil {
+		t.Fatalf("DiagnoseFailure returned error: %v", err)
+	}
+	if plan.Diagnosis != `Stage "write_article" failed: provider timeout` {
+		t.Errorf("Diagnosis = %q, want %q", plan.Diagnosis, `Stage "write_article" failed: provider timeout`)
+	}
+	if len(plan.Operations) != 2 {
+		t.Fatalf("Operations len = %d, want 2", len(plan.Operations))
+	}
+	if plan.Operations[0] != OpListCombos || plan.Operations[1] != OpTestModel {
+		t.Errorf("Operations = %v, want [list_combos test_model]", plan.Operations)
+	}
+	if !plan.RequiresHuman {
+		t.Error("RequiresHuman = false, want true (G3.2)")
+	}
+	// ValidatePlan must pass on the generated plan
+	if err := ValidatePlan(plan); err != nil {
+		t.Errorf("ValidatePlan rejected generated plan: %v", err)
+	}
+}
+
+func TestDiagnoseFailure_CancelledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := DiagnoseFailure(ctx, "any_stage", fmt.Errorf("any error"))
+	if err == nil {
+		t.Fatal("expected error from cancelled context, got nil")
+	}
+	if !strings.Contains(err.Error(), "diagnose failure") {
+		t.Errorf("error = %q, want wrapped with 'diagnose failure'", err.Error())
 	}
 }

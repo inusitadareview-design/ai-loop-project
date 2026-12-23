@@ -23,7 +23,7 @@ func TestDoctorIntegration_ListCombosReal(t *testing.T) {
 		baseURL = baseURL[:len(baseURL)-1]
 	}
 	
-	client := NewOmniRouteClient(baseURL, apiKey)
+	client := NewOmniRouteClient(baseURL, apiKey, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	
@@ -66,7 +66,7 @@ func TestDoctorIntegration_TestModelHealthReal(t *testing.T) {
 		baseURL = baseURL[:len(baseURL)-1]
 	}
 	
-	client := NewOmniRouteClient(baseURL, apiKey)
+	client := NewOmniRouteClient(baseURL, apiKey, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	
