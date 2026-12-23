@@ -163,14 +163,12 @@ Corpo.`,
 	}
 }
 
-
-
 func TestBranchName_SameDayReusesBranch(t *testing.T) {
 	// D11: "An open PR for the same pipeline+date is updated, never duplicated"
 	// Multiple runs on the same day should generate the SAME branch name.
 	// This test FAILS with the current code (uses {{.Timestamp}}) and
 	// PASSES after changing to {{.Date}}.
-	
+
 	// Simulate two runs on the same day at different times
 	metadata1 := map[string]string{
 		"Pipeline":  "test_pipeline",
@@ -179,7 +177,7 @@ func TestBranchName_SameDayReusesBranch(t *testing.T) {
 		"StageID":   "publish",
 		"Slug":      "test-article",
 	}
-	
+
 	metadata2 := map[string]string{
 		"Pipeline":  "test_pipeline",
 		"Date":      "2026-12-20",
@@ -187,26 +185,26 @@ func TestBranchName_SameDayReusesBranch(t *testing.T) {
 		"StageID":   "publish",
 		"Slug":      "test-article",
 	}
-	
+
 	branchPrefix := "ailoop/noticia-"
-	
+
 	// Render branch names using the SAME template as git_publish.go line 103
 	// Current code: branchName := renderTemplateString(cfg.BranchPrefix+"{{.Timestamp}}", metadata)
 	// After fix:    branchName := renderTemplateString(cfg.BranchPrefix+"{{.Date}}", metadata)
 	branch1 := renderTemplateString(branchPrefix+"{{.Date}}", metadata1)
 	branch2 := renderTemplateString(branchPrefix+"{{.Date}}", metadata2)
-	
+
 	// Both runs on 2026-12-20 should produce the SAME branch name
 	expectedBranch := "ailoop/noticia-2026-12-20"
-	
+
 	if branch1 != expectedBranch {
 		t.Errorf("branch1 = %q, want %q", branch1, expectedBranch)
 	}
-	
+
 	if branch2 != expectedBranch {
 		t.Errorf("branch2 = %q, want %q", branch2, expectedBranch)
 	}
-	
+
 	if branch1 != branch2 {
 		t.Errorf("branches from same day should be equal: %q != %q", branch1, branch2)
 	}

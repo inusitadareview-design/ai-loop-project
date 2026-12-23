@@ -52,8 +52,8 @@ const (
 	StatusCompleted      PipelineStatus = "completed"
 	StatusFailed         PipelineStatus = "failed"
 	StatusCancelled      PipelineStatus = "cancelled"
-	StatusPaused         PipelineStatus = "paused"           // G4.1: dead-loop protection
-	StatusAwaitingReview PipelineStatus = "awaiting_review"  // 21g: review gate
+	StatusPaused         PipelineStatus = "paused"          // G4.1: dead-loop protection
+	StatusAwaitingReview PipelineStatus = "awaiting_review" // 21g: review gate
 )
 
 // PipelineResult holds the final state of a pipeline run.
@@ -76,7 +76,7 @@ type Draft struct {
 	AllOutputs      map[string]string `json:"all_outputs"`
 	ReviewCriteria  []string          `json:"review_criteria,omitempty"`  // NEW: Sprint 15 15d
 	ReviewReasoning string            `json:"review_reasoning,omitempty"` // NEW: Sprint 15 15d (placeholder for 15d-p2)
-	ReviewGate      string            `json:"review_gate,omitempty"` // 21g: pull_request|local_draft|both
+	ReviewGate      string            `json:"review_gate,omitempty"`      // 21g: pull_request|local_draft|both
 }
 
 // Engine orchestrates pipeline execution.

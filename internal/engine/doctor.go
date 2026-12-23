@@ -40,7 +40,6 @@ type OmniRouteClient struct {
 	baseURL    string
 	apiKey     string
 	httpClient *http.Client
-	tracer     *observability.Tracer
 
 	// Rate limiting: track last successful health check per model.
 	mu              sync.Mutex
@@ -67,7 +66,6 @@ func NewOmniRouteClient(baseURL, apiKey string, tracer *observability.Tracer) *O
 		baseURL:         baseURL,
 		apiKey:          apiKey,
 		httpClient:      base,
-		tracer:          tracer,
 		lastHealthCheck: make(map[string]time.Time),
 		minInterval:     1 * time.Minute,
 	}
