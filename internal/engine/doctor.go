@@ -4,11 +4,11 @@
 package engine
 
 import (
-	"github.com/SEU_USUARIO/ai-loop-project/internal/observability"
 	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/SEU_USUARIO/ai-loop-project/internal/observability"
 	"io"
 	"net/http"
 	"sync"
@@ -21,9 +21,9 @@ import (
 type DoctorOperation string
 
 const (
-	OpTestModel       DoctorOperation = "test_model"
-	OpListCombos      DoctorOperation = "list_combos"
-	OpGetCombo        DoctorOperation = "get_combo"
+	OpTestModel  DoctorOperation = "test_model"
+	OpListCombos DoctorOperation = "list_combos"
+	OpGetCombo   DoctorOperation = "get_combo"
 )
 
 // DoctorPlan represents a structured remediation plan from the Doctor.
@@ -308,7 +308,7 @@ func DiagnoseFailure(ctx context.Context, stageID string, err error) (*DoctorPla
 	if ctx.Err() != nil {
 		return nil, fmt.Errorf("diagnose failure: %w", ctx.Err())
 	}
-	diagnosis := fmt.Sprintf("Stage %q failed: %v", stageID, err)
+	diagnosis := observability.MaskSecrets(fmt.Sprintf("Stage %q failed: %v", stageID, err))
 	plan := &DoctorPlan{
 		Diagnosis:     diagnosis,
 		Operations:    []DoctorOperation{OpListCombos, OpTestModel},
@@ -324,13 +324,12 @@ func DiagnoseFailure(ctx context.Context, stageID string, err error) (*DoctorPla
 // that write operations (remove_from_combo, add_to_combo) require RequiresHuman=true (G3.2).
 func ValidatePlan(plan *DoctorPlan) error {
 	allowed := map[DoctorOperation]bool{
-		OpTestModel:       true,
-		OpListCombos:      true,
-		OpGetCombo:        true,
+		OpTestModel:  true,
+		OpListCombos: true,
+		OpGetCombo:   true,
 	}
 
-	writeOps := map[DoctorOperation]bool{
-	}
+	writeOps := map[DoctorOperation]bool{}
 
 	for _, op := range plan.Operations {
 		if !allowed[op] {

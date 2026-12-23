@@ -536,3 +536,37 @@ func TestDiagnoseFailure_CancelledContext(t *testing.T) {
 		t.Errorf("error = %q, want wrapped with 'diagnose failure'", err.Error())
 	}
 }
+
+func TestDiagnoseFailure_MasksSecrets(t *testing.T) {
+	const fakeKey = "sk-AAAAAAAAAAAAAAAAAAAA" // placeholder; matches sk-[A-Za-z0-9]{20,}
+	tests := []struct {
+		name    string
+		errText string
+		want    string
+	}{
+		{
+			name:    "redacts_secret",
+			errText: "provider rejected key " + fakeKey,
+			want:    `Stage "s" failed: provider rejected key ***REDACTED***`,
+		},
+		{
+			name:    "no_secret_unchanged",
+			errText: "provider timeout",
+			want:    `Stage "s" failed: provider timeout`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			plan, err := DiagnoseFailure(context.Background(), "s", fmt.Errorf("%s", tt.errText))
+			if err != nil {
+				t.Fatalf("DiagnoseFailure: %v", err)
+			}
+			if plan.Diagnosis != tt.want {
+				t.Fatalf("Diagnosis = %q, want %q", plan.Diagnosis, tt.want)
+			}
+			if strings.Contains(plan.Diagnosis, fakeKey) {
+				t.Fatalf("Diagnosis leaked fake key: %q", plan.Diagnosis)
+			}
+		})
+	}
+}
