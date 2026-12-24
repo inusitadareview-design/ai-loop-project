@@ -133,9 +133,12 @@ export default function ScheduleArea() {
       )}
 
       {/* Per-pipeline schedule list (existing CronJobManager) */}
-      <section className="schedule-area-list" aria-label="Per-pipeline schedules">
-        <CronJobManager globalEnabled={scheduleStatus?.enabled} />
-      </section>
+      {/* On error the banner above is the only report: the list reads the same endpoint. */}
+      {status !== 'error' && (
+        <section className="schedule-area-list" aria-label="Per-pipeline schedules">
+          <CronJobManager globalEnabled={scheduleStatus?.enabled} />
+        </section>
+      )}
     </div>
   )
 }

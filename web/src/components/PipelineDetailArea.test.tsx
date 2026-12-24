@@ -83,9 +83,8 @@ describe('PipelineDetailArea', () => {
     render(<PipelineDetailArea pipelines={mockPipelines} onUpdate={vi.fn()} onViewMemory={vi.fn()} onEdit={vi.fn()} />)
     fireEvent.click(await screen.findByTestId('pipeline-card-news_blog'))
     await waitFor(() => {
-      expect(screen.getByText('fetch_news')).toBeInTheDocument()
-      expect(screen.getByText('web_fetch')).toBeInTheDocument()
-      expect(screen.getByText('git_publish')).toBeInTheDocument()
+      expect(screen.getByRole('row', { name: /^fetch_news web_fetch/ })).toBeInTheDocument()
+      expect(screen.getByRole('row', { name: /^publish git_publish/ })).toBeInTheDocument()
     })
   })
 

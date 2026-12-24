@@ -55,7 +55,7 @@ describe('ScheduleArea', () => {
   it('shows error state with retry button', async () => {
     mockGetScheduleStatus.mockRejectedValue(new Error('Connection refused'))
     render(<ScheduleArea />)
-    expect(await screen.findByText('Connection refused')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Retry' })).toBeInTheDocument()
+    expect(screen.getByText('Connection refused')).toBeInTheDocument()
   })
 })
