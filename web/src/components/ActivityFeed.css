@@ -3,9 +3,10 @@
 .activity-feed {
   background-color: var(--color-bg-secondary);
   border: 1px solid var(--color-border);
-  border-radius: var(--border-radius-lg);
+  border-radius: var(--border-radius-xl);
   overflow: hidden;
-  transition: all var(--transition-base);
+  box-shadow: var(--elevation-2);
+  transition: background-color var(--transition-base), border-color var(--transition-base);
 }
 
 .activity-feed--collapsed {
@@ -43,14 +44,15 @@
 }
 
 .activity-feed-count {
-  background-color: var(--color-accent);
-  color: white;
+  background-color: var(--btn-primary-bg);
+  color: var(--btn-on-solid);
   font-size: var(--font-size-xs);
-  padding: 0.125rem 0.5rem;
+  padding: 0.125rem var(--spacing-sm);
   border-radius: var(--border-radius-full);
   font-weight: 700;
   min-width: 24px;
   text-align: center;
+  font-variant-numeric: tabular-nums;
 }
 
 .activity-feed-toggle {

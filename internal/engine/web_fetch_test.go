@@ -135,7 +135,7 @@ func TestRealGenerate_GroundsNewsToPlan(t *testing.T) {
 	eng, _ := newTestEngineWithRealRouter(t, srv.URL)
 	eng.SetConfig(&config.Config{
 		Budget:    config.Budget{DailyLimitUSD: 10.0, CostPer1kInputTokens: 0.002},
-		Providers: config.Providers{Default: "test-provider"},
+		Providers: config.Providers{Default: "omniroute"},
 		Routing:   config.Routing{},
 	})
 

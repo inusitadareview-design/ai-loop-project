@@ -14,17 +14,19 @@ export interface Model {
 
 export interface Stage {
   id: string
-  action: 'generate' | 'self_review' | 'http_post'
+  action: 'generate' | 'self_review' | 'http_post' | 'web_fetch' | 'git_publish'
   depends_on?: string[]
   prompt_file?: string
   input_keys?: string[]
   output_key?: string
   criteria?: string[]
   endpoint_env?: string
+  config?: Record<string, unknown>
 }
 
 export interface Limits {
   require_review: boolean
+  review_gate?: string
   max_cost_per_run_usd: number
   max_retries_per_stage: number
   dead_loop_failures: number
@@ -65,6 +67,7 @@ export interface ScheduledPipeline {
 }
 
 export interface ScheduleStatus {
+  enabled: boolean
   timezone: string
   pipelines: ScheduledPipeline[]
 }

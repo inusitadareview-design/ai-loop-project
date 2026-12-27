@@ -1,0 +1,59 @@
+/* Token-only. Surface mirrors .schedule-area and .budget-history-area. */
+.dashboard-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: var(--spacing-md);
+}
+.kpi-card {
+  background-color: var(--color-bg-secondary);
+  border: 1px solid var(--color-border);
+  border-radius: var(--border-radius-xl);
+  padding: var(--spacing-sm) var(--spacing-md);
+  box-shadow: var(--elevation-2);
+  display: grid;
+  gap: var(--spacing-xs);
+  align-content: start;
+}
+.kpi-label {
+  font-size: var(--font-size-xs);
+  opacity: 0.65;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.kpi-value {
+  font-size: var(--font-size-xl);
+  font-weight: 700;
+  line-height: 1.1;
+}
+.kpi-value--on { color: var(--color-success); }
+.kpi-value--off { color: var(--color-warning); }
+
+/* Sparkline */
+.kpi-sparkline {
+  width: 100%;
+  height: 32px;
+  display: block;
+}
+
+/* Mini bar for budget */
+.kpi-bar {
+  height: 6px;
+  background-color: var(--color-border);
+  border-radius: var(--border-radius-sm);
+  overflow: hidden;
+}
+.kpi-bar-fill {
+  height: 100%;
+  border-radius: var(--border-radius-sm);
+  transition: width var(--transition-base) var(--ease-out-expo);
+}
+.kpi-bar-fill--safe { background-color: var(--color-success); }
+.kpi-bar-fill--caution { background-color: var(--color-warning); }
+.kpi-bar-fill--critical { background-color: var(--color-error); }
+
+@media (max-width: 768px) {
+  .dashboard-kpis { grid-template-columns: repeat(2, 1fr); }
+}
+@media (max-width: 480px) {
+  .dashboard-kpis { grid-template-columns: 1fr; }
+}

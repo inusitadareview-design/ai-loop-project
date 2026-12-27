@@ -75,6 +75,7 @@ func loadAndRenderTemplate(
 	}
 
 	// Read template file.
+	// #nosec G304 -- promptFile validated by isTemplatePathAllowed whitelist (G2.2) at :73 before this ReadFile
 	templateBytes, err := os.ReadFile(promptFile)
 	if err != nil {
 		if os.IsNotExist(err) {

@@ -29,7 +29,7 @@ export interface MemoryEvent {
   data?: Record<string, unknown>
 }
 
-async function fetchJSON<T>(url: string, options?: RequestInit): Promise<T> {
+export async function fetchJSON<T>(url: string, options?: RequestInit): Promise<T> {
   const res = await fetch(url, options)
   if (!res.ok) {
     const body = await res.json().catch(() => ({ error: `HTTP ${res.status}` }))
@@ -57,6 +57,10 @@ export function useAPI() {
 
   const listPipelines = useCallback(async (): Promise<PipelineSummary[]> => {
     return fetchJSON('/api/v1/pipelines')
+  }, [])
+
+  const getPipeline = useCallback(async (name: string): Promise<import('../types/pipeline').Pipeline> => {
+    return fetchJSON(`/api/v1/pipelines/${encodeURIComponent(name)}`)
   }, [])
 
   const runPipeline = useCallback(async (name: string): Promise<PipelineResult> => {
@@ -133,8 +137,34 @@ export function useAPI() {
     return fetchJSON(`/api/v1/templates/${encodeURIComponent(name)}/content`)
   }, [])
 
+    const getSecretNames = useCallback(async (): Promise<{ names: string[] }> => {
+    return fetchJSON('/api/v1/secrets')
+  }, [])
+
+  const putSecrets = useCallback(async (secrets: Record<string, string>): Promise<{ status: string; names: string[]; restart_required: boolean }> => {
+    return fetchJSON('/api/v1/secrets', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ secrets })
+    })
+  }, [])
+
+
+  const getSettings = useCallback(async (): Promise<{ settings: Record<string, any> }> => {
+    return fetchJSON('/api/v1/settings')
+  }, [])
+
+  const putSettings = useCallback(async (settings: Record<string, any>): Promise<{ changed: string[]; restart_required: boolean; path: string }> => {
+    return fetchJSON('/api/v1/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ settings })
+    })
+  }, [])
+
   return {
     listPipelines,
+    getPipeline,
     runPipeline,
     resetPipelineFailures,
     getPipelineMemory,
@@ -149,5 +179,9 @@ export function useAPI() {
     getScheduleStatus,
     updatePipelineSchedule,
     getTemplateContent,
+    getSecretNames,
+    putSecrets,
+    getSettings,
+    putSettings,
   }   
 }

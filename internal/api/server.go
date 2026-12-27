@@ -16,6 +16,7 @@ import (
 	"github.com/go-chi/cors"
 	"github.com/rs/zerolog/log"
 
+	security "github.com/SEU_USUARIO/ai-loop-project/internal/api/middleware"
 	"github.com/SEU_USUARIO/ai-loop-project/internal/engine"
 	"github.com/SEU_USUARIO/ai-loop-project/internal/memory"
 	"github.com/SEU_USUARIO/ai-loop-project/internal/observability"
@@ -34,6 +35,7 @@ type Server struct {
 	router    chi.Router
 	httpSrv   *http.Server
 	hub       *WSHub
+	hubCancel context.CancelFunc
 }
 
 // NewServer builds a Server wired to all runtime dependencies.
@@ -67,7 +69,8 @@ func NewServer(
 	// background. The hub will accept connections as soon as the
 	// HTTP server starts listening.
 	hub := NewWSHub()
-	go hub.Start(context.Background())
+	hubCtx, hubCancel := context.WithCancel(context.Background())
+	go hub.Start(hubCtx)
 
 	h := &handlers{
 		cfg:       cfg,
@@ -102,6 +105,10 @@ func NewServer(
 		AllowCredentials: false,
 		MaxAge:           300,
 	}))
+	// G2.4/D8: Origin validation on state-changing verbs + WS upgrades;
+	// bearer mandatory beyond loopback. CORS above only sets headers —
+	// it does NOT reject cross-origin requests.
+	r.Use(security.Security(cfg.Server.Host))
 
 	// Public routes (no auth in current increment).
 	r.Get("/health", h.health)
@@ -122,6 +129,11 @@ func NewServer(
 		r.Delete("/pipelines/{name}/failures", h.resetPipelineFailures)
 		r.Get("/pipelines/{name}/memory", h.getPipelineMemory)
 
+		// Run history derived from the memory log (Sprint 21a, read-only)
+		r.Get("/pipelines/{name}/runs", h.listPipelineRuns)
+		r.Get("/pipelines/{name}/runs/{runID}", h.getPipelineRun)
+		r.Get("/logs", h.getLogs)
+
 		// Schedule management (Sprint 15 15b-backend) — NEW
 		r.Get("/schedule/status", h.getScheduleStatus)
 		r.Patch("/pipelines/{name}/schedule", h.updatePipelineSchedule)
@@ -132,6 +144,13 @@ func NewServer(
 
 		// Budget
 		r.Get("/budget", h.getBudget)
+		r.Get("/budget/breakdown", h.getBudgetBreakdown)
+
+		// Secrets — write-only; responses carry names, never values (G2.1/G2.5)
+		r.Get("/secrets", h.getSecrets)
+		r.Put("/secrets", h.putSecrets)
+		r.Get("/settings", h.getSettings)
+		r.Put("/settings", h.putSettings)
 
 		// WebSocket
 		r.Get("/ws", handleWS(hub))
@@ -153,6 +172,7 @@ func NewServer(
 		router:    r,
 		httpSrv:   nil, // initialized in ListenAndServe
 		hub:       hub,
+		hubCancel: hubCancel,
 	}, nil
 }
 
@@ -196,6 +216,9 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 		defer cancel()
 		if err := s.httpSrv.Shutdown(shutdownCtx); err != nil {
 			return fmt.Errorf("api: shutdown: %w", err)
+		}
+		if s.hubCancel != nil {
+			s.hubCancel()
 		}
 		return nil
 	case err := <-errCh:

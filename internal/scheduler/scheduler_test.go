@@ -410,3 +410,102 @@ func TestResetFailures_EmptyName(t *testing.T) {
 		t.Fatal("expected error for empty name")
 	}
 }
+
+func TestNew_TightensExistingDirs(t *testing.T) {
+	cfg := testCfg(t)
+	lg := testLogger(t, cfg)
+	locks := filepath.Join(filepath.Dir(cfg.Logging.File), "..", "locks")
+	dirs := map[string]string{"locks": locks, "memory": cfg.Paths.MemoryDir}
+	for _, d := range dirs {
+		if err := os.MkdirAll(d, 0o750); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		if err := os.Chmod(d, 0o750); err != nil {
+			t.Fatalf("chmod: %v", err)
+		}
+	}
+	if _, err := New(engine.NewEngine(), cfg, lg); err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	for name, d := range dirs {
+		t.Run(name, func(t *testing.T) {
+			info, err := os.Stat(d)
+			if err != nil {
+				t.Fatalf("stat: %v", err)
+			}
+			if m := info.Mode().Perm(); m != 0o700 {
+				t.Fatalf("%s mode = %o, want 700", name, m)
+			}
+		})
+	}
+}
+
+func TestRecordFailure_TightensExistingCounter(t *testing.T) {
+	s, cfg := newTestScheduler(t)
+	p := filepath.Join(cfg.Paths.MemoryDir, "news_blog.failures")
+	if err := os.WriteFile(p, []byte("1"), 0o640); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	if err := os.Chmod(p, 0o640); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	if err := s.recordFailure("news_blog"); err != nil {
+		t.Fatalf("recordFailure: %v", err)
+	}
+	info, err := os.Stat(p)
+	if err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+	if m := info.Mode().Perm(); m != 0o600 {
+		t.Fatalf("counter mode = %o, want 600", m)
+	}
+}
+
+func TestAcquireLock_FileIsOwnerOnly(t *testing.T) {
+	s, cfg := newTestScheduler(t)
+	release, err := s.acquireLock("news_blog")
+	if err != nil {
+		t.Fatalf("acquireLock: %v", err)
+	}
+	defer release()
+	entries, err := os.ReadDir(filepath.Join(filepath.Dir(cfg.Logging.File), "..", "locks"))
+	if err != nil {
+		t.Fatalf("readdir: %v", err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("lock count = %d, want 1", len(entries))
+	}
+	info, err := entries[0].Info()
+	if err != nil {
+		t.Fatalf("info: %v", err)
+	}
+	if m := info.Mode().Perm(); m != 0o600 {
+		t.Fatalf("lock mode = %o, want 600", m)
+	}
+}
+
+func TestUpdateSchedule_TightensExistingYAML(t *testing.T) {
+	s, cfg := newTestScheduler(t)
+	if err := os.MkdirAll(cfg.Paths.PipelinesDir, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	p := filepath.Join(cfg.Paths.PipelinesDir, "news_blog.yaml")
+	yaml := "name: news_blog\nschedule:\n  enabled: false\n  cron: \"0 9 * * *\"\n" +
+		"stages:\n  - id: plan\n    action: generate\n    output_key: plan\n"
+	if err := os.WriteFile(p, []byte(yaml), 0o644); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	if err := os.Chmod(p, 0o644); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	if err := s.UpdateSchedule("news_blog", true); err != nil {
+		t.Fatalf("UpdateSchedule: %v", err)
+	}
+	info, err := os.Stat(p)
+	if err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+	if m := info.Mode().Perm(); m != 0o600 {
+		t.Fatalf("schedule yaml mode = %o, want 600", m)
+	}
+}

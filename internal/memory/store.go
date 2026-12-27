@@ -29,6 +29,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -36,6 +37,12 @@ import (
 
 	"github.com/rs/zerolog/log"
 )
+
+// syncFile is the durability seam. Production always uses (*os.File).Sync;
+// a test swaps it and RESTORES it via t.Cleanup to prove a sync failure is
+// reported rather than swallowed (G5.1). The primary instrument for I5 is a
+// syscall trace of the running test binary, not this seam.
+var syncFile = (*os.File).Sync
 
 // Event is a single append-only record in a pipeline's memory log.
 // Fields are exported so they round-trip through JSON cleanly.
@@ -89,8 +96,13 @@ func NewStore(basePath string) (*Store, error) {
 	if basePath == "" {
 		return nil, errors.New("memory: basePath must not be empty")
 	}
-	if err := os.MkdirAll(basePath, 0o750); err != nil {
+	if err := os.MkdirAll(basePath, 0o700); err != nil {
 		return nil, fmt.Errorf("memory: create base path %q: %w", basePath, err)
+	}
+	// The creation mode does not apply to an existing path; force it (G2.5/G2.8).
+	// #nosec G302 -- a directory needs the traverse bit; 0600 makes it unusable. Not a secret file.
+	if err := os.Chmod(basePath, 0o700); err != nil {
+		return nil, fmt.Errorf("memory: chmod base path: %w", err)
 	}
 	return &Store{basePath: basePath}, nil
 }
@@ -128,12 +140,17 @@ func (s *Store) Append(ctx context.Context, pipelineID string, ev Event) error {
 
 	path := s.eventsPath(pipelineID)
 
-	// Open for append, create if missing, mode 0640 (owner rw, group r).
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o640)
+	// Open for append, create if missing, mode 0600 (owner rw only).
+	// #nosec G304 -- path derived from eventsPath which sanitizes with filepath.Base; gosec does not analyse through call expressions
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return fmt.Errorf("memory: open %q: %w", path, err)
 	}
 	defer f.Close()
+	// The creation mode does not apply to an existing path; force it (G2.5/G2.8).
+	if err := f.Chmod(0o600); err != nil {
+		return fmt.Errorf("memory: chmod %q: %w", path, err)
+	}
 
 	line, err := json.Marshal(ev)
 	if err != nil {
@@ -143,6 +160,13 @@ func (s *Store) Append(ctx context.Context, pipelineID string, ev Event) error {
 
 	if _, err := f.Write(line); err != nil {
 		return fmt.Errorf("memory: write to %q: %w", path, err)
+	}
+
+	// I5: a Write only reaches the page cache. Without a sync the append is
+	// not durable, so G4.2 ("every loop iteration ends with persisted state")
+	// would hold for the cache and not for the disk.
+	if err := syncFile(f); err != nil {
+		return fmt.Errorf("memory: sync %q: %w", path, err)
 	}
 
 	log.Debug().
@@ -269,6 +293,7 @@ func (s *Store) LastNStreaming(ctx context.Context, pipelineID string, n int) ([
 	}
 
 	// Read from end backwards.
+	// #nosec G304 -- path derived from eventsPath/SnapshotPath which sanitize with filepath.Base; gosec does not analyse through call expressions
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("memory: open %q: %w", path, err)
@@ -375,6 +400,7 @@ func (s *Store) Backup(ctx context.Context, pipelineID string) error {
 	}
 
 	// Open source for read.
+	// #nosec G304 -- src derived from eventsPath in Backup caller which sanitizes with filepath.Base; gosec does not analyse through call expressions
 	in, err := os.Open(src)
 	if err != nil {
 		return fmt.Errorf("memory: open source %q: %w", src, err)
@@ -382,11 +408,16 @@ func (s *Store) Backup(ctx context.Context, pipelineID string) error {
 	defer in.Close()
 
 	// Create/truncate destination.
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o640)
+	// #nosec G304 -- dst derived from SnapshotPath or src+.bak in Backup caller which sanitizes with filepath.Base; gosec does not analyse through call expressions
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return fmt.Errorf("memory: open backup %q: %w", dst, err)
 	}
 	defer out.Close()
+	// The creation mode does not apply to an existing path; force it (G2.5/G2.8).
+	if err := out.Chmod(0o600); err != nil {
+		return fmt.Errorf("memory: chmod backup %q: %w", dst, err)
+	}
 
 	if _, err := io.Copy(out, in); err != nil {
 		return fmt.Errorf("memory: copy to backup %q: %w", dst, err)
@@ -512,11 +543,15 @@ func (s *Store) Compress(ctx context.Context, pipelineID string, maxEvents int) 
 
 	// 5. Write the PLAIN snapshot text (result.Snapshot), NOT the FFI JSON
 	// envelope. Context assembly (I5) reads this file as prompt-ready text.
-	// Atomic write: temp file + rename, mode 0640.
+	// Atomic write: temp file + rename, mode 0600.
 	snapshotPath := s.SnapshotPath(pipelineID)
 	tmpPath := snapshotPath + ".tmp"
-	if err := os.WriteFile(tmpPath, []byte(result.Snapshot), 0o640); err != nil {
+	if err := os.WriteFile(tmpPath, []byte(result.Snapshot), 0o600); err != nil {
 		return nil, fmt.Errorf("memory: write snapshot tmp: %w", err)
+	}
+	// The creation mode does not apply to an existing path; force it (G2.5/G2.8).
+	if err := os.Chmod(tmpPath, 0o600); err != nil {
+		return nil, fmt.Errorf("memory: chmod snapshot tmp: %w", err)
 	}
 	if err := os.Rename(tmpPath, snapshotPath); err != nil {
 		if rmErr := os.Remove(tmpPath); rmErr != nil && !os.IsNotExist(rmErr) {
@@ -558,6 +593,7 @@ func (s *Store) lockFor(pipelineID string) *sync.Mutex {
 // not valid JSON, it is dropped and the rest is returned. An entirely
 // empty file yields an empty slice.
 func (s *Store) readEventsFile(path string) ([]Event, error) {
+	// #nosec G304 -- callers pass paths from eventsPath/SnapshotPath (filepath.Base sanitized) or os.ReadDir entry.Name(); gosec does not analyse through call expressions
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -610,6 +646,213 @@ func (s *Store) readEventsFile(path string) ([]Event, error) {
 }
 
 // GetSpentToday returns the total spent_usd across all pipelines for today (UTC).
+
+// CostBreakdownEntry is one row of the cost breakdown aggregation.
+type CostBreakdownEntry struct {
+	Key   string  `json:"key"`
+	Cost  float64 `json:"cost_usd"`
+	Count int     `json:"count"`
+}
+
+// CostBreakdown holds the aggregated cost data across three dimensions.
+// DailyHistoryEntry holds aggregated cost data for a single day.
+type DailyHistoryEntry struct {
+	Day          string  `json:"day"`           // YYYY-MM-DD
+	CallCount    int     `json:"call_count"`
+	TotalTokens  int64   `json:"total_tokens"`  // estimated_tokens sum
+	TotalCostUSD float64 `json:"total_cost_usd"`
+}
+
+type CostBreakdown struct {
+	ByPipeline   []CostBreakdownEntry `json:"by_pipeline"`
+	ByStage      []CostBreakdownEntry `json:"by_stage"`
+	ByProvider   []CostBreakdownEntry `json:"by_provider"`
+	DailyHistory []DailyHistoryEntry  `json:"daily_history"`
+	Total        float64              `json:"total_usd"`
+	EventCount   int                  `json:"event_count"`
+}
+
+// GetCostBreakdown aggregates http_call_cost events for today (UTC)
+// across all pipelines, grouped by pipeline, stage and provider.
+func (s *Store) GetCostBreakdown(ctx context.Context) (*CostBreakdown, error) {
+	if s == nil {
+		return nil, errors.New("memory: nil Store")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("memory: %w", err)
+	}
+
+	now := time.Now().UTC()
+	start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	end := start.Add(24 * time.Hour)
+
+	entries, err := os.ReadDir(s.basePath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return &CostBreakdown{}, nil
+		}
+		return nil, fmt.Errorf("memory: read dir: %w", err)
+	}
+
+	pipelineCosts := make(map[string]float64)
+	pipelineCounts := make(map[string]int)
+	stageCosts := make(map[string]float64)
+	stageCounts := make(map[string]int)
+	providerCosts := make(map[string]float64)
+	providerCounts := make(map[string]int)
+	var total float64
+	var eventCount int
+
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".events.jsonl") {
+			continue
+		}
+		path := filepath.Join(s.basePath, entry.Name())
+		// #nosec G304 -- path is the boot-configured basePath joined with an os.ReadDir entry name; no request input
+		f, err := os.Open(path)
+		if err != nil {
+			continue
+		}
+		scanner := bufio.NewScanner(f)
+		const maxLineBytes = 1 << 20
+		buf := make([]byte, 0, 64*1024)
+		scanner.Buffer(buf, maxLineBytes)
+		for scanner.Scan() {
+			line := scanner.Bytes()
+			if len(line) == 0 {
+				continue
+			}
+			var ev struct {
+				Timestamp  int64                  `json:"timestamp"`
+				Type       string                 `json:"type"`
+				PipelineID string                 `json:"pipeline_id"`
+				StageID    string                 `json:"stage_id"`
+				Data       map[string]interface{} `json:"data,omitempty"`
+			}
+			if err := json.Unmarshal(line, &ev); err != nil {
+				continue
+			}
+			if ev.Type != "http_call_cost" {
+				continue
+			}
+			eventTime := time.Unix(ev.Timestamp, 0).UTC()
+			if eventTime.Before(start) || !eventTime.Before(end) {
+				continue
+			}
+			cost, ok := ev.Data["cost_usd"].(float64)
+			if !ok {
+				continue
+			}
+			total += cost
+			eventCount++
+			if ev.PipelineID != "" {
+				pipelineCosts[ev.PipelineID] += cost
+				pipelineCounts[ev.PipelineID]++
+			}
+			stageID := ev.StageID
+			if stageID == "" {
+				if sid, ok := ev.Data["stage_id"].(string); ok {
+					stageID = sid
+				}
+			}
+			if stageID != "" {
+				stageCosts[stageID] += cost
+				stageCounts[stageID]++
+			}
+			if provider, ok := ev.Data["provider"].(string); ok && provider != "" {
+				providerCosts[provider] += cost
+				providerCounts[provider]++
+			}
+		}
+		if err := f.Close(); err != nil {
+			log.Warn().Err(err).Str("file", path).Msg("memory: cost breakdown: close failed")
+		}
+	}
+
+	toEntries := func(costs map[string]float64, counts map[string]int) []CostBreakdownEntry {
+		result := make([]CostBreakdownEntry, 0, len(costs))
+		for k, c := range costs {
+			result = append(result, CostBreakdownEntry{Key: k, Cost: c, Count: counts[k]})
+		}
+		sort.Slice(result, func(i, j int) bool { return result[i].Cost > result[j].Cost })
+		return result
+	}
+
+	// Aggregate by day for the last 7 days
+	now = time.Now().UTC()
+	sevenDaysAgo := now.AddDate(0, 0, -6).Truncate(24 * time.Hour)
+	dailyMap := make(map[string]*DailyHistoryEntry)
+	for d := sevenDaysAgo; !d.After(now.Truncate(24 * time.Hour)); d = d.AddDate(0, 0, 1) {
+		dayKey := d.Format("2006-01-02")
+		dailyMap[dayKey] = &DailyHistoryEntry{Day: dayKey}
+	}
+
+	// Re-scan for daily aggregation (reuse the same data we already parsed)
+	// We need to re-read the files since we didn't store per-event data above
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".events.jsonl") {
+			continue
+		}
+		path := filepath.Join(s.basePath, entry.Name())
+		// #nosec G304 -- path is the boot-configured basePath joined with an os.ReadDir entry name; no request input
+		f, err := os.Open(path)
+		if err != nil {
+			continue
+		}
+		scanner := bufio.NewScanner(f)
+		const maxLineBytes2 = 1 << 20
+		buf2 := make([]byte, 0, 64*1024)
+		scanner.Buffer(buf2, maxLineBytes2)
+		for scanner.Scan() {
+			line := scanner.Bytes()
+			if len(line) == 0 {
+				continue
+			}
+			var ev struct {
+				Timestamp int64                  `json:"timestamp"`
+				Type      string                 `json:"type"`
+				Data      map[string]interface{} `json:"data,omitempty"`
+			}
+			if err := json.Unmarshal(line, &ev); err != nil {
+				continue
+			}
+			if ev.Type != "http_call_cost" {
+				continue
+			}
+			eventTime := time.Unix(ev.Timestamp, 0).UTC()
+			dayKey := eventTime.Format("2006-01-02")
+			if entry, ok := dailyMap[dayKey]; ok {
+				entry.CallCount++
+				if tokens, ok := ev.Data["estimated_tokens"].(float64); ok {
+					entry.TotalTokens += int64(tokens)
+				}
+				if cost, ok := ev.Data["cost_usd"].(float64); ok {
+					entry.TotalCostUSD += cost
+				}
+			}
+		}
+		if err := f.Close(); err != nil {
+			log.Warn().Err(err).Str("file", path).Msg("memory: cost breakdown: close failed")
+		}
+	}
+
+	// Convert map to sorted slice
+	dailyHistory := make([]DailyHistoryEntry, 0, len(dailyMap))
+	for _, e := range dailyMap {
+		dailyHistory = append(dailyHistory, *e)
+	}
+	sort.Slice(dailyHistory, func(i, j int) bool { return dailyHistory[i].Day < dailyHistory[j].Day })
+
+	return &CostBreakdown{
+		ByPipeline:   toEntries(pipelineCosts, pipelineCounts),
+		ByStage:      toEntries(stageCosts, stageCounts),
+		ByProvider:   toEntries(providerCosts, providerCounts),
+		DailyHistory: dailyHistory,
+		Total:        total,
+		EventCount:   eventCount,
+	}, nil
+}
+
 // Results are cached in memory for 60 seconds to avoid scanning all files
 // on every budget check (G1.1 optimization).
 func (s *Store) GetSpentToday(ctx context.Context) (float64, error) {
@@ -681,6 +924,7 @@ func (s *Store) InvalidateSpentCache() {
 // sumCostsInFile reads a single .events.jsonl file and sums the "cost_usd"
 // field from events within the given time range.
 func (s *Store) sumCostsInFile(path string, start, end time.Time) (float64, error) {
+	// #nosec G304 -- callers pass paths from eventsPath/SnapshotPath (filepath.Base sanitized) or os.ReadDir entry.Name(); gosec does not analyse through call expressions
 	f, err := os.Open(path)
 	if err != nil {
 		return 0.0, err

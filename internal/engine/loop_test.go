@@ -294,7 +294,7 @@ stages:
 // =========================================================================
 
 // newTestEngineWithRealRouter creates an Engine wired to a real router.Client
-// and a Resolver that returns the test server URL for the "test-provider" name.
+// and a Resolver that returns the test server URL for the "omniroute" name.
 // Used for integration tests of realGenerate.
 func newTestEngineWithRealRouter(t *testing.T, serverURL string) (*Engine, *router.Client) {
 	t.Helper()
@@ -302,7 +302,7 @@ func newTestEngineWithRealRouter(t *testing.T, serverURL string) (*Engine, *rout
 	// Build a minimal config with one provider in the fallback chain.
 	cfg := &config.Config{
 		Providers: config.Providers{
-			Default: "test-provider",
+			Default: "omniroute",
 		},
 		Routing: config.Routing{},
 	}
@@ -311,11 +311,11 @@ func newTestEngineWithRealRouter(t *testing.T, serverURL string) (*Engine, *rout
 	// but the test doesn't assert on logs — only on HTTP behavior).
 	client := router.NewClient(nil)
 
-	// Resolver that returns serverURL when asked for "test-provider".
+	// Resolver that returns serverURL when asked for "omniroute".
 	resolver := router.NewResolver(cfg, nil)
 	resolver.SetGetenv(func(key string) string {
-		// AILOOP_TEST_PROVIDER_URL → serverURL (env var convention: uppercase + _).
-		if key == "AILOOP_TEST_PROVIDER_URL" {
+		// OMNI_ROUTE_URL (I4 canonical, discovery.go:47) or AILOOP_OMNIROUTE_URL (generic path :161) -> serverURL.
+		if key == "OMNI_ROUTE_URL" || key == "AILOOP_OMNIROUTE_URL" {
 			return serverURL
 		}
 		return ""
@@ -656,7 +656,7 @@ func TestRealGenerate_TokenBudgetExceeded(t *testing.T) {
 			DailyLimitUSD:        0.0, // zero-cost mode (G1.1)
 			CostPer1kInputTokens: 0.0, // free-tier
 		},
-		Providers: config.Providers{Default: "test-provider"},
+		Providers: config.Providers{Default: "omniroute"},
 		Routing:   config.Routing{},
 	})
 
@@ -714,7 +714,7 @@ func TestRealGenerate_RecordsCostInMemory(t *testing.T) {
 			DailyLimitUSD:        0.04, // spent (0.05) > daily_limit (0.04), remaining = 0, any projected_cost fails
 			CostPer1kInputTokens: 0.002,
 		},
-		Providers: config.Providers{Default: "test-provider"},
+		Providers: config.Providers{Default: "omniroute"},
 		Routing:   config.Routing{},
 	})
 
@@ -778,6 +778,240 @@ func TestRealGenerate_RecordsCostInMemory(t *testing.T) {
 	}
 }
 
+// --- v1.0 cost-event guard: zero-cost runs must still emit http_call_cost ---
+// Root cause: the three emission sites were guarded by ProjectedCostUSD > 0,
+// so a zero-cost run produced an empty series — the health store (20a/20b)
+// and budget history (21h) would be blind. These tests fail before the guard
+// removal and pass after it (R2/R9).
+
+func TestRealGenerate_ZeroCost_RecordsCostEvent(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"choices": []map[string]string{{"text": "success"}},
+		})
+	}))
+	defer srv.Close()
+
+	store, err := memory.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	engine, _ := newTestEngineWithRealRouter(t, srv.URL)
+	engine.SetStore(store)
+	engine.SetConfig(&config.Config{
+		Budget: config.Budget{
+			DailyLimitUSD:        0.0, // zero-cost mode (G1.1): every cost is 0 by design
+			CostPer1kInputTokens: 0.0,
+		},
+		Providers: config.Providers{Default: "omniroute"},
+		Routing:   config.Routing{},
+	})
+
+	p := makePipelineForGenerate("zero_cost_test", "plan", "plan_out")
+
+	result, err := engine.Run(context.Background(), p)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if result.Status != StatusCompleted {
+		t.Errorf("Status = %q, want completed", result.Status)
+	}
+
+	events, err := store.ReadAll(context.Background(), "zero_cost_test")
+	if err != nil {
+		t.Fatalf("ReadAll: %v", err)
+	}
+	var costEvents []memory.Event
+	for _, ev := range events {
+		if ev.Type == "http_call_cost" {
+			costEvents = append(costEvents, ev)
+		}
+	}
+	if len(costEvents) != 1 {
+		t.Fatalf("http_call_cost events = %d, want 1 (zero-cost calls must be recorded)", len(costEvents))
+	}
+	ev := costEvents[0]
+	if costUSD, ok := ev.Data["cost_usd"].(float64); !ok || costUSD != 0 {
+		t.Errorf("cost_usd = %v, want 0 (zero-cost mode)", ev.Data["cost_usd"])
+	}
+	if tokens, ok := ev.Data["estimated_tokens"].(float64); !ok || tokens <= 0 {
+		t.Errorf("estimated_tokens = %v, want > 0", ev.Data["estimated_tokens"])
+	}
+	// v1.115.0 regression guard: logical name of the answering provider, never a URL.
+	if ev.Data["provider"] != "omniroute" {
+		t.Errorf("provider = %v, want omniroute", ev.Data["provider"])
+	}
+
+	// Zero-cost events must not move the budget (G1.1).
+	spent, err := store.GetSpentToday(context.Background())
+	if err != nil {
+		t.Fatalf("GetSpentToday: %v", err)
+	}
+	if spent != 0 {
+		t.Errorf("spent_usd = %v, want 0", spent)
+	}
+}
+
+func TestRealSelfReview_ZeroCost_RecordsCostEvent(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"choices": []map[string]string{{
+				"text": `{"decision":"PASS","reasoning":"All criteria met"}`,
+			}},
+		})
+	}))
+	defer srv.Close()
+
+	store, err := memory.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	eng, _ := newTestEngineWithRealRouter(t, srv.URL)
+	eng.SetStore(store)
+	eng.SetConfig(&config.Config{
+		Budget:    config.Budget{DailyLimitUSD: 0.0, CostPer1kInputTokens: 0.0},
+		Providers: config.Providers{Default: "omniroute"},
+		Routing:   config.Routing{},
+	})
+
+	p := &Pipeline{
+		Name:  "zero_cost_review_test",
+		Model: Model{Preferred: "test-model", MaxTokens: 100, Temperature: 0.5},
+	}
+	stage := Stage{
+		ID:        "review",
+		Action:    "self_review",
+		InputKeys: []string{"draft"},
+		OutputKey: "reviewed",
+		Criteria:  []string{"editorial_coherence"},
+	}
+	article := "A short coherent article about a single story."
+
+	got, err := eng.realSelfReview(context.Background(), p, stage, map[string]string{"draft": article})
+	if err != nil {
+		t.Fatalf("realSelfReview: %v", err)
+	}
+	if got != article {
+		t.Errorf("review output = %q, want the original input propagated on PASS", got)
+	}
+
+	events, err := store.ReadAll(context.Background(), "zero_cost_review_test")
+	if err != nil {
+		t.Fatalf("ReadAll: %v", err)
+	}
+	var costEvents []memory.Event
+	for _, ev := range events {
+		if ev.Type == "http_call_cost" {
+			costEvents = append(costEvents, ev)
+		}
+	}
+	if len(costEvents) != 1 {
+		t.Fatalf("http_call_cost events = %d, want 1 (self_review at zero cost must be recorded)", len(costEvents))
+	}
+	ev := costEvents[0]
+	if ev.Data["action"] != "self_review" {
+		t.Errorf("action = %v, want self_review", ev.Data["action"])
+	}
+	if costUSD, ok := ev.Data["cost_usd"].(float64); !ok || costUSD != 0 {
+		t.Errorf("cost_usd = %v, want 0", ev.Data["cost_usd"])
+	}
+	if ev.Data["provider"] != "omniroute" {
+		t.Errorf("provider = %v, want omniroute", ev.Data["provider"])
+	}
+}
+
+func TestRealGenerate_ZeroCost_RefinementRecordsCostEvent(t *testing.T) {
+	var calls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := atomic.AddInt32(&calls, 1)
+		w.Header().Set("Content-Type", "application/json")
+		if n == 1 {
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"choices": []map[string]string{{"text": "short"}},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"choices": []map[string]string{{"text": "This is a refined response with enough content to pass the output contract validation and meet the minimum word count requirement"}},
+		})
+	}))
+	defer srv.Close()
+
+	store, err := memory.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	engine, _ := newTestEngineWithRealRouter(t, srv.URL)
+	engine.SetStore(store)
+	engine.SetConfig(&config.Config{
+		Budget:    config.Budget{DailyLimitUSD: 0.0, CostPer1kInputTokens: 0.0},
+		Providers: config.Providers{Default: "omniroute"},
+		Routing:   config.Routing{},
+	})
+
+	p := &Pipeline{
+		Name:  "zero_cost_refine_test",
+		Model: Model{Preferred: "test-model", MaxTokens: 500, Temperature: 0.5},
+		Stages: []Stage{
+			{
+				ID:         "write",
+				Action:     "generate",
+				OutputKey:  "article",
+				PromptFile: "",
+				Config: map[string]interface{}{
+					"output_contract": map[string]interface{}{
+						"min_words": 10, // forces one refinement round
+					},
+				},
+			},
+		},
+		Limits: Limits{MaxRetriesPerStage: 2},
+	}
+
+	result, err := engine.Run(context.Background(), p)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if result.Status != StatusCompleted {
+		t.Errorf("Status = %q, want completed", result.Status)
+	}
+	if got := atomic.LoadInt32(&calls); got != 2 {
+		t.Errorf("server calls = %d, want 2 (initial + refinement)", got)
+	}
+
+	events, err := store.ReadAll(context.Background(), "zero_cost_refine_test")
+	if err != nil {
+		t.Fatalf("ReadAll: %v", err)
+	}
+	var initial, refinement *memory.Event
+	for i := range events {
+		if events[i].Type != "http_call_cost" {
+			continue
+		}
+		if events[i].Data["action"] == "refinement" {
+			refinement = &events[i]
+		} else {
+			initial = &events[i]
+		}
+	}
+	if initial == nil {
+		t.Fatal("expected the initial http_call_cost event at zero cost")
+	}
+	if refinement == nil {
+		t.Fatal("expected the refinement http_call_cost event at zero cost")
+	}
+	for _, ev := range []*memory.Event{initial, refinement} {
+		if costUSD, ok := ev.Data["cost_usd"].(float64); !ok || costUSD != 0 {
+			t.Errorf("cost_usd = %v, want 0 (stage %s)", ev.Data["cost_usd"], ev.StageID)
+		}
+	}
+}
+
 func TestRealGenerate_ReadsSpentUSDFromMemory(t *testing.T) {
 	// Mock server that returns success
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -817,7 +1051,7 @@ func TestRealGenerate_ReadsSpentUSDFromMemory(t *testing.T) {
 			DailyLimitUSD:        0.050001, // remaining (0.000001) < projected (0.000006) → FAILS
 			CostPer1kInputTokens: 0.002,
 		},
-		Providers: config.Providers{Default: "test-provider"},
+		Providers: config.Providers{Default: "omniroute"},
 		Routing:   config.Routing{},
 	})
 
@@ -899,6 +1133,60 @@ func TestRealHTTPPost_Success(t *testing.T) {
 	}
 	if got := atomic.LoadInt32(&calls); got != 1 {
 		t.Errorf("server calls = %d, want 1 (no retry on 2xx)", got)
+	}
+}
+
+// v1.141.2 (G5.1/G104): the webhook response body is EVIDENCE, not control flow —
+// the switch decides on resp.StatusCode. A truncated body must therefore WARN and
+// still report the publish, mirroring realGenerate's warn+fallback at loop.go:620-628.
+// The truncation is forced at a REAL boundary: the handler hijacks the connection and
+// declares Content-Length: 100 while sending 5 bytes, so io.ReadAll returns
+// ErrUnexpectedEOF. MEASURED: resp.Body.Close() returns nil under all three truncation
+// modes, so the close-error contribution has NO unit instrument and is declared.
+func TestRealHTTPPost_TruncatedBodyWarns(t *testing.T) {
+	buf := captureEngineLog(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			t.Error("server cannot hijack")
+			return
+		}
+		conn, bw, err := hj.Hijack()
+		if err != nil {
+			t.Errorf("hijack: %v", err)
+			return
+		}
+		defer conn.Close()
+		_, _ = bw.WriteString("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nshort")
+		_ = bw.Flush()
+	}))
+	defer srv.Close()
+	t.Setenv("TEST_WEBHOOK_URL", srv.URL)
+
+	eng := NewEngine()
+	p := &Pipeline{
+		Name: "webhook_trunc",
+		Stages: []Stage{
+			{ID: "publish", Action: "http_post", EndpointEnv: "TEST_WEBHOOK_URL"},
+		},
+		Limits: Limits{RequireReview: false},
+	}
+
+	result, err := eng.realHTTPPost(context.Background(), p, p.Stages[0], map[string]string{
+		"content": "truncated body probe",
+	})
+	if err != nil {
+		t.Fatalf("realHTTPPost: %v", err)
+	}
+	// The outcome must NOT change: the body is evidence, the status decides.
+	if !strings.HasPrefix(result, "published:") {
+		t.Fatalf("result = %q, want prefix 'published:'", result)
+	}
+	// The observable is the EMITTED LOG EVENT counted, not a field the test set:
+	// cardinality, not presence, because a duplicate emission would accelerate
+	// G3.3 rotation and presence cannot tell 1 from 2.
+	if n := strings.Count(buf.String(), "webhook response body error"); n != 1 {
+		t.Fatalf("want exactly 1 body-error warn, got %d (0 = SWALLOWED, >1 = duplicate); log: %s", n, buf.String())
 	}
 }
 
@@ -1203,7 +1491,7 @@ func TestRealGenerate_CacheHit_ReturnsCachedValue(t *testing.T) {
 			DailyLimitUSD:        10.0,
 			CostPer1kInputTokens: 0.002,
 		},
-		Providers: config.Providers{Default: "test-provider"},
+		Providers: config.Providers{Default: "omniroute"},
 		Routing:   config.Routing{},
 	})
 
@@ -1281,7 +1569,7 @@ func TestRealGenerate_CacheMiss_CallsProviderAndStores(t *testing.T) {
 			DailyLimitUSD:        10.0,
 			CostPer1kInputTokens: 0.002,
 		},
-		Providers: config.Providers{Default: "test-provider"},
+		Providers: config.Providers{Default: "omniroute"},
 		Routing:   config.Routing{},
 	})
 
@@ -1361,7 +1649,7 @@ func TestRealGenerate_CacheWriteFailure_IsNonFatal(t *testing.T) {
 			DailyLimitUSD:        10.0,
 			CostPer1kInputTokens: 0.002,
 		},
-		Providers: config.Providers{Default: "test-provider"},
+		Providers: config.Providers{Default: "omniroute"},
 		Routing:   config.Routing{},
 	})
 
@@ -1423,7 +1711,7 @@ func TestRealGenerate_CacheDisabled_DoesNotUseCache(t *testing.T) {
 			DailyLimitUSD:        10.0,
 			CostPer1kInputTokens: 0.002,
 		},
-		Providers: config.Providers{Default: "test-provider"},
+		Providers: config.Providers{Default: "omniroute"},
 		Routing:   config.Routing{},
 	})
 
@@ -1479,7 +1767,7 @@ func TestRealSelfReview_Pass_PropagatesInput(t *testing.T) {
 	engine, _ := newTestEngineWithRealRouter(t, srv.URL)
 	engine.SetConfig(&config.Config{
 		Budget:    config.Budget{DailyLimitUSD: 10.0, CostPer1kInputTokens: 0.002},
-		Providers: config.Providers{Default: "test-provider"},
+		Providers: config.Providers{Default: "omniroute"},
 		Routing:   config.Routing{},
 	})
 
@@ -1526,7 +1814,7 @@ func TestRealSelfReview_Fail_StageErrorsWithReasoning(t *testing.T) {
 	engine, _ := newTestEngineWithRealRouter(t, srv.URL)
 	engine.SetConfig(&config.Config{
 		Budget:    config.Budget{DailyLimitUSD: 10.0, CostPer1kInputTokens: 0.002},
-		Providers: config.Providers{Default: "test-provider"},
+		Providers: config.Providers{Default: "omniroute"},
 		Routing:   config.Routing{},
 	})
 
@@ -1575,7 +1863,7 @@ func TestRealSelfReview_MalformedResponse_TreatedAsFail(t *testing.T) {
 	engine, _ := newTestEngineWithRealRouter(t, srv.URL)
 	engine.SetConfig(&config.Config{
 		Budget:    config.Budget{DailyLimitUSD: 10.0, CostPer1kInputTokens: 0.002},
-		Providers: config.Providers{Default: "test-provider"},
+		Providers: config.Providers{Default: "omniroute"},
 		Routing:   config.Routing{},
 	})
 
@@ -1617,7 +1905,7 @@ func TestRealSelfReview_InvalidDecision_TreatedAsFail(t *testing.T) {
 	engine, _ := newTestEngineWithRealRouter(t, srv.URL)
 	engine.SetConfig(&config.Config{
 		Budget:    config.Budget{DailyLimitUSD: 10.0, CostPer1kInputTokens: 0.002},
-		Providers: config.Providers{Default: "test-provider"},
+		Providers: config.Providers{Default: "omniroute"},
 		Routing:   config.Routing{},
 	})
 
@@ -1660,7 +1948,7 @@ func TestRealSelfReview_WithMarkdownCodeFences_ParsesSuccessfully(t *testing.T) 
 	engine, _ := newTestEngineWithRealRouter(t, srv.URL)
 	engine.SetConfig(&config.Config{
 		Budget:    config.Budget{DailyLimitUSD: 10.0, CostPer1kInputTokens: 0.002},
-		Providers: config.Providers{Default: "test-provider"},
+		Providers: config.Providers{Default: "omniroute"},
 		Routing:   config.Routing{},
 	})
 
@@ -1798,7 +2086,7 @@ func TestExtractProviderText_NeverPanicsOnEmptyEnvelope(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			_, _, _, err := extractProviderText([]byte(c.body), "test-provider")
+			_, _, _, err := extractProviderText([]byte(c.body), "omniroute")
 			if err == nil {
 				t.Fatal("expected error, got nil")
 			}
@@ -1895,7 +2183,7 @@ func TestRealSelfReview_LongInput_PassReturnsFullOriginal(t *testing.T) {
 	eng, _ := newTestEngineWithRealRouter(t, srv.URL)
 	eng.SetConfig(&config.Config{
 		Budget:    config.Budget{DailyLimitUSD: 10.0, CostPer1kInputTokens: 0.002},
-		Providers: config.Providers{Default: "test-provider"},
+		Providers: config.Providers{Default: "omniroute"},
 		Routing:   config.Routing{},
 	})
 
@@ -1964,7 +2252,7 @@ func TestRealSelfReview_LongInput_CachedPassReturnsFullOriginal(t *testing.T) {
 	eng.SetConfig(&config.Config{
 		Budget:    config.Budget{DailyLimitUSD: 10.0, CostPer1kInputTokens: 0.002},
 		Paths:     config.Paths{CacheDir: cacheDir},
-		Providers: config.Providers{Default: "test-provider"},
+		Providers: config.Providers{Default: "omniroute"},
 		Routing:   config.Routing{},
 	})
 
@@ -2070,7 +2358,7 @@ func TestRealGenerate_CacheStoresRefinedOutput(t *testing.T) {
 			DailyLimitUSD:        10.0,
 			CostPer1kInputTokens: 0.002,
 		},
-		Providers: config.Providers{Default: "test-provider"},
+		Providers: config.Providers{Default: "omniroute"},
 		Routing:   config.Routing{},
 	})
 
@@ -2137,5 +2425,210 @@ func TestRealGenerate_CacheStoresRefinedOutput(t *testing.T) {
 	}
 	if cacheHit.Value == "short" {
 		t.Error("P1 BUG: cache stored pre-refinement output, bypassing output_contract")
+	}
+}
+
+// --- secrets wiring: keys must reach the wire from data/secrets.yaml ---
+func writeEngineSecretsConfig(t *testing.T, secretsYAML string) *config.Config {
+	t.Helper()
+	dir := t.TempDir()
+	secretsPath := filepath.Join(dir, "secrets.yaml")
+	if err := os.WriteFile(secretsPath, []byte(secretsYAML), 0o600); err != nil {
+		t.Fatalf("write secrets: %v", err)
+	}
+	settings := fmt.Sprintf(`
+providers:
+  default: omniroute
+routing:
+  fallback_chain: [omniroute]
+paths:
+  memory_dir: %q
+  outputs_dir: %q
+  logs_dir: %q
+  cache_dir: %q
+  secrets_file: %q
+logging:
+  file: %q
+`, dir, dir, dir, dir, secretsPath, filepath.Join(dir, "logs", "ai_loop.log"))
+	sp := filepath.Join(dir, "settings.yaml")
+	if err := os.WriteFile(sp, []byte(settings), 0o600); err != nil {
+		t.Fatalf("write settings: %v", err)
+	}
+	cfg, err := config.Load(context.Background(), sp)
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	return cfg
+}
+
+func TestRealGenerate_APIKeyFromSecretsFile(t *testing.T) {
+	var gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"choices": []map[string]string{{"text": "ok"}},
+		})
+	}))
+	defer srv.Close()
+
+	cfg := writeEngineSecretsConfig(t, "AILOOP_OMNIROUTE_API_KEY: sk-***\n")
+	eng, _ := newTestEngineWithRealRouter(t, srv.URL)
+	eng.SetConfig(cfg)
+
+	p := makePipelineForGenerate("secrets_key_test", "plan", "plan_out")
+	if _, err := eng.Run(context.Background(), p); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if gotAuth != "Bearer sk-***" {
+		t.Fatalf("Authorization = %q, want Bearer sk-*** (key must come from the secrets file)", gotAuth)
+	}
+}
+
+func TestRealHTTPPost_WebhookSecretFromSecretsFile(t *testing.T) {
+	var sig string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sig = r.Header.Get("X-Webhook-Signature")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+	t.Setenv("TEST_WEBHOOK_URL", srv.URL)
+
+	cfg := writeEngineSecretsConfig(t, "AILOOP_WEBHOOK_SIGNING_KEY: sk-***\n")
+	cfg.Webhooks.SecretEnvVar = "AILOOP_WEBHOOK_SIGNING_KEY"
+	eng := NewEngine()
+	eng.SetConfig(cfg)
+
+	p := &Pipeline{Name: "secrets_webhook_test", Limits: Limits{RequireReview: false}}
+	stage := Stage{ID: "publish", Action: "http_post", EndpointEnv: "TEST_WEBHOOK_URL"}
+	if _, err := eng.realHTTPPost(context.Background(), p, stage, map[string]string{"x": "y"}); err != nil {
+		t.Fatalf("realHTTPPost: %v", err)
+	}
+	if !strings.HasPrefix(sig, "sha256=") {
+		t.Fatalf("signature = %q, want sha256=… (HMAC secret must come from the secrets file)", sig)
+	}
+}
+
+func TestSaveDraft_TightensExistingPaths(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "outputs")
+	if err := os.MkdirAll(out, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.Chmod(out, 0o755); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	e := NewEngine()
+	e.SetOutputsDir(out)
+	p := &Pipeline{Name: "news_blog", Stages: []Stage{{ID: "plan", Action: "generate", OutputKey: "plan"}}}
+	st := Stage{ID: "plan", Action: "generate", OutputKey: "plan"}
+	if _, err := e.saveDraft(p, st, map[string]string{"plan": "body"}, []string{"c"}, "r", ""); err != nil {
+		t.Fatalf("saveDraft: %v", err)
+	}
+	t.Run("outputs_dir", func(t *testing.T) {
+		info, err := os.Stat(out)
+		if err != nil {
+			t.Fatalf("stat: %v", err)
+		}
+		if m := info.Mode().Perm(); m != 0o700 {
+			t.Fatalf("outputs dir mode = %o, want 700", m)
+		}
+	})
+	t.Run("draft_file", func(t *testing.T) {
+		entries, err := os.ReadDir(out)
+		if err != nil {
+			t.Fatalf("readdir: %v", err)
+		}
+		var found bool
+		for _, en := range entries {
+			if !strings.HasSuffix(en.Name(), ".draft.json") {
+				continue
+			}
+			found = true
+			info, err := en.Info()
+			if err != nil {
+				t.Fatalf("info: %v", err)
+			}
+			if m := info.Mode().Perm(); m != 0o600 {
+				t.Fatalf("draft mode = %o, want 600", m)
+			}
+		}
+		if !found {
+			t.Fatalf("no .draft.json written in %s", out)
+		}
+	})
+}
+
+// TestEngine_Run_Healing proves the 20b call site: a failed stage persists a
+// pending plan only when healing.enabled is true (G3.2, G6.1).
+func TestEngine_Run_Healing(t *testing.T) {
+	cases := []struct {
+		name    string
+		healing *Healing
+		want    int
+	}{
+		{"enabled", &Healing{Enabled: true}, 1},
+		{"absent", nil, 0},
+		{"explicit_false", &Healing{Enabled: false}, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			hits := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				hits++
+				w.WriteHeader(http.StatusBadRequest)
+			}))
+			defer srv.Close()
+
+			store, err := memory.NewStore(t.TempDir())
+			if err != nil {
+				t.Fatalf("new store: %v", err)
+			}
+			eng, _ := newTestEngineWithRealRouter(t, srv.URL)
+			eng.SetStore(store)
+			eng.SetOutputsDir(t.TempDir())
+
+			p := makePipelineForGenerate("healing_"+tc.name, "will_fail", "out")
+			p.Healing = tc.healing
+
+			if _, err := eng.Run(context.Background(), p); err == nil {
+				t.Fatal("expected stage failure, got nil")
+			}
+			if hits == 0 {
+				t.Fatal("provider never called: the stage failed for another reason")
+			}
+
+			events, err := store.LastN(context.Background(), p.Name, 50)
+			if err != nil {
+				t.Fatalf("read events: %v", err)
+			}
+			failed, plans := 0, 0
+			for _, ev := range events {
+				switch ev.Type {
+				case "stage_failed":
+					failed++
+				case "healing_plan_pending":
+					plans++
+					if d, _ := ev.Data["diagnosis"].(string); !strings.Contains(d, "will_fail") {
+						t.Errorf("diagnosis = %q, want stage id", d)
+					}
+					if ops, _ := ev.Data["operations"].([]interface{}); len(ops) != 2 {
+						t.Errorf("operations = %v, want 2", ev.Data["operations"])
+					}
+					if m, _ := ev.Data["target_model"].(string); m != p.Model.Preferred {
+						t.Errorf("target_model = %q, want %q", m, p.Model.Preferred)
+					}
+					if h, _ := ev.Data["requires_human"].(bool); !h {
+						t.Error("requires_human = false, want true")
+					}
+				}
+			}
+			if failed != 1 {
+				t.Errorf("stage_failed events = %d, want 1", failed)
+			}
+			if plans != tc.want {
+				t.Errorf("healing_plan_pending events = %d, want %d", plans, tc.want)
+			}
+		})
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -109,6 +110,15 @@ func newTestEnv(t *testing.T) *testEnv {
 		server:    srv,
 		dir:       dir,
 	}
+}
+
+// withLoopbackOrigin stamps a state-changing request as a legitimate
+// same-origin loopback client (G2.4/D8). httptest.NewRequest defaults
+// Host to example.com and sends no Origin; without this the security
+// middleware 403s before the handler runs.
+func withLoopbackOrigin(req *http.Request) {
+	req.Host = "127.0.0.1:8080"
+	req.Header.Set("Origin", "http://127.0.0.1:8080")
 }
 
 // --- Health & Version -------------------------------------------------
@@ -310,6 +320,7 @@ func TestResetPipelineFailures_Success(t *testing.T) {
 	}
 
 	req := httptest.NewRequest("DELETE", "/api/v1/pipelines/news_blog/failures", nil)
+	withLoopbackOrigin(req)
 	rec := httptest.NewRecorder()
 	e.server.Router().ServeHTTP(rec, req)
 
@@ -336,6 +347,7 @@ func TestResetPipelineFailures_NotPaused(t *testing.T) {
 	}
 
 	req := httptest.NewRequest("DELETE", "/api/v1/pipelines/news_blog/failures", nil)
+	withLoopbackOrigin(req)
 	rec := httptest.NewRecorder()
 	e.server.Router().ServeHTTP(rec, req)
 
@@ -356,6 +368,7 @@ func TestResetPipelineFailures_NotFound(t *testing.T) {
 	e := newTestEnv(t)
 
 	req := httptest.NewRequest("DELETE", "/api/v1/pipelines/nonexistent/failures", nil)
+	withLoopbackOrigin(req)
 	rec := httptest.NewRecorder()
 	e.server.Router().ServeHTTP(rec, req)
 
@@ -432,4 +445,171 @@ func TestGetBudget_ReturnsSpentFromMemory(t *testing.T) {
 	if body.RemainingUSD != 6.0 {
 		t.Errorf("remaining_usd = %v, want 6.0", body.RemainingUSD)
 	}
+}
+
+// --- Name validation (G2.2) -------------------------------------------
+
+// A dot-bearing name is routable by chi but fails pipelineNameRegex. A literal
+// "../" is cleaned by the router before the handler, so it cannot exercise this
+// gate (G5.5). Without the gate the name reaches LoadPipeline/Stat and yields 404.
+
+func TestGetPipeline_RejectsInvalidName(t *testing.T) {
+	e := newTestEnv(t)
+
+	req := httptest.NewRequest("GET", "/api/v1/pipelines/bad.name", nil)
+	rec := httptest.NewRecorder()
+	e.server.Router().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "invalid pipeline name") {
+		t.Fatalf("body = %q, want it to name the invalid name", rec.Body.String())
+	}
+}
+
+func TestRunPipeline_RejectsInvalidName(t *testing.T) {
+	e := newTestEnv(t)
+
+	req := httptest.NewRequest("POST", "/api/v1/pipelines/bad.name/run", nil)
+	withLoopbackOrigin(req)
+	rec := httptest.NewRecorder()
+	e.server.Router().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "invalid pipeline name") {
+		t.Fatalf("body = %q, want it to name the invalid name", rec.Body.String())
+	}
+}
+
+func TestResetPipelineFailures_RejectsInvalidName(t *testing.T) {
+	e := newTestEnv(t)
+
+	req := httptest.NewRequest("DELETE", "/api/v1/pipelines/bad.name/failures", nil)
+	withLoopbackOrigin(req)
+	rec := httptest.NewRecorder()
+	e.server.Router().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "invalid pipeline name") {
+		t.Fatalf("body = %q, want it to name the invalid name", rec.Body.String())
+	}
+}
+
+// v1.138.2: a write must preserve what the caller sent. The editor passes the
+// GET object wholesale (PipelineEditor.tsx:185 -> useAPI.ts:106, no filtering),
+// so the loss is entirely in the handler rebuild. Every symbol here pre-exists,
+// so this compiles against pre-change production and yields a GENUINE RED.
+func TestPipelineWrite_PreservesStageConfig(t *testing.T) {
+	const body = `{"name":"cfg_probe","stages":[{"id":"fetch","action":"web_fetch","output_key":"news",` +
+		`"config":{"urls":["https://a.example/feed","https://b.example/feed"],"max_items":6}}],` +
+		`"memory":{"enabled":true,"store_outputs":true,"compress_after_runs":7},` +
+		`"cache":{"enabled":true,"ttl_minutes":60,"dir":"data/cache","max_entries":200,"max_bytes":52428800}}`
+	const bare = `{"name":"cfg_probe","stages":[{"id":"fetch","action":"web_fetch","output_key":"news"}]}`
+	cases := []struct {
+		name       string
+		method     string
+		path       string
+		payload    string
+		wantCfg    bool
+		seed       bool
+		wantStatus int
+	}{
+		{"put_preserves_config", "PUT", "/api/v1/pipelines/cfg_probe", body, true, true, http.StatusOK},
+		{"post_preserves_config", "POST", "/api/v1/pipelines", body, true, false, http.StatusCreated},
+		{"absent_config_stays_absent", "PUT", "/api/v1/pipelines/cfg_probe", bare, false, true, http.StatusOK},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newTestEnv(t)
+			p := filepath.Join(e.cfg.Paths.PipelinesDir, "cfg_probe.yaml")
+			if tc.seed {
+				if err := os.WriteFile(p, []byte("name: cfg_probe\nstages:\n  - id: fetch\n    action: web_fetch\n    output_key: news\n"), 0o600); err != nil {
+					t.Fatalf("seed: %v", err)
+				}
+			}
+			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.payload))
+			req.Header.Set("Content-Type", "application/json")
+			withLoopbackOrigin(req)
+			rec := httptest.NewRecorder()
+			e.server.Router().ServeHTTP(rec, req)
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("write status = %d, want %d body=%s", rec.Code, tc.wantStatus, rec.Body.String())
+			}
+			got, err := engine.LoadPipeline(context.Background(), p)
+			if err != nil {
+				t.Fatalf("re-read through the production loader: %v", err)
+			}
+			cfg := got.Stages[0].Config
+			if !tc.wantCfg {
+				if len(cfg) != 0 {
+					t.Fatalf("config invented where the caller sent none: %v", cfg)
+				}
+				return
+			}
+			if cfg == nil {
+				t.Fatal("stage config LOST: the caller sent urls and max_items, the file has none")
+			}
+			urls, ok := cfg["urls"].([]interface{})
+			if !ok || len(urls) != 2 {
+				t.Fatalf("urls = %v (%T), want 2 entries", cfg["urls"], cfg["urls"])
+			}
+			if cfg["max_items"] == nil {
+				t.Fatal("max_items LOST from the stage config")
+			}
+			if got.Memory.CompressAfterRuns != 7 {
+				t.Fatalf("memory.compress_after_runs = %d, want 7", got.Memory.CompressAfterRuns)
+			}
+			if got.Cache.MaxEntries != 200 || got.Cache.MaxBytes != 52428800 || got.Cache.Dir != "data/cache" {
+				t.Fatalf("cache lost: entries=%d bytes=%d dir=%q", got.Cache.MaxEntries, got.Cache.MaxBytes, got.Cache.Dir)
+			}
+		})
+	}
+}
+
+func TestPipelineWrites_AreOwnerOnly(t *testing.T) {
+	e := newTestEnv(t)
+	p := filepath.Join(e.cfg.Paths.PipelinesDir, "news_blog.yaml")
+	payload := `{"name":"news_blog","stages":[{"id":"plan","action":"generate","output_key":"plan"}]}`
+	send := func(method, path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		withLoopbackOrigin(req)
+		rec := httptest.NewRecorder()
+		e.server.Router().ServeHTTP(rec, req)
+		return rec
+	}
+	t.Run("create_new_file", func(t *testing.T) {
+		rec := send("POST", "/api/v1/pipelines")
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("create status = %d body=%s", rec.Code, rec.Body.String())
+		}
+		info, err := os.Stat(p)
+		if err != nil {
+			t.Fatalf("stat: %v", err)
+		}
+		if m := info.Mode().Perm(); m != 0o600 {
+			t.Fatalf("created mode = %o, want 600", m)
+		}
+	})
+	t.Run("update_existing_file", func(t *testing.T) {
+		if err := os.Chmod(p, 0o644); err != nil {
+			t.Fatalf("loosen: %v", err)
+		}
+		rec := send("PUT", "/api/v1/pipelines/news_blog")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("update status = %d body=%s", rec.Code, rec.Body.String())
+		}
+		info, err := os.Stat(p)
+		if err != nil {
+			t.Fatalf("stat: %v", err)
+		}
+		if m := info.Mode().Perm(); m != 0o600 {
+			t.Fatalf("existing-file mode = %o, want 600", m)
+		}
+	})
 }

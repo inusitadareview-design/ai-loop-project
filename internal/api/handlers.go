@@ -126,6 +126,13 @@ func (h *handlers) getPipeline(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// G2.2: validate pipeline name format (prevent path traversal)
+	if !pipelineNameRegex.MatchString(name) {
+		writeError(w, http.StatusBadRequest,
+			fmt.Errorf("api: invalid pipeline name %q", name))
+		return
+	}
+
 	path := filepath.Join(h.cfg.Paths.PipelinesDir, name+".yaml")
 	p, err := engine.LoadPipeline(r.Context(), path)
 	if err != nil {
@@ -156,6 +163,13 @@ func (h *handlers) runPipeline(w http.ResponseWriter, r *http.Request) {
 	if name == "" {
 		writeError(w, http.StatusBadRequest,
 			errors.New("api: pipeline name is required"))
+		return
+	}
+
+	// G2.2: validate pipeline name format (prevent path traversal)
+	if !pipelineNameRegex.MatchString(name) {
+		writeError(w, http.StatusBadRequest,
+			fmt.Errorf("api: invalid pipeline name %q", name))
 		return
 	}
 
@@ -205,8 +219,16 @@ func (h *handlers) resetPipelineFailures(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	// G2.2: validate pipeline name format (prevent path traversal)
+	if !pipelineNameRegex.MatchString(name) {
+		writeError(w, http.StatusBadRequest,
+			fmt.Errorf("api: invalid pipeline name %q", name))
+		return
+	}
+
 	// Verify pipeline exists.
 	path := filepath.Join(h.cfg.Paths.PipelinesDir, name+".yaml")
+	// #nosec G703 -- name validated by pipelineNameRegex at :223 before this filepath.Join
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		writeError(w, http.StatusNotFound,
 			fmt.Errorf("api: pipeline %q not found", name))
@@ -273,6 +295,7 @@ func (h *handlers) getPipelineMemory(w http.ResponseWriter, r *http.Request) {
 // isLocked returns true if a lock file exists for the pipeline.
 func (h *handlers) isLocked(pipelineName string) bool {
 	lockPath := filepath.Join(h.locksDir(), pipelineName+".lock")
+	// #nosec G703 -- callers pass name from entry.Name() (:88, not request-supplied) or after pipelineNameRegex gate; locksDir() derives from boot-resolved cfg.Logging.File
 	_, err := os.Stat(lockPath)
 	return err == nil
 }
@@ -280,6 +303,7 @@ func (h *handlers) isLocked(pipelineName string) bool {
 // isPaused returns true if the pipeline has too many consecutive failures.
 func (h *handlers) isPaused(pipelineName string) bool {
 	failPath := filepath.Join(h.cfg.Paths.MemoryDir, pipelineName+".failures")
+	// #nosec G304,G703 -- callers pass name from entry.Name() (:88) or after pipelineNameRegex gate; MemoryDir is boot-resolved cfg.Paths.MemoryDir
 	data, err := os.ReadFile(failPath)
 	if err != nil {
 		return false
@@ -349,10 +373,26 @@ func (h *handlers) getBudget(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+
+// getBudgetBreakdown returns the cost breakdown by pipeline, stage and provider
+// for today's http_call_cost events. Used by the budget area to show where
+// money is being spent.
+func (h *handlers) getBudgetBreakdown(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	breakdown, err := h.memory.GetCostBreakdown(ctx)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError,
+			fmt.Errorf("api: cost breakdown: %w", err))
+		return
+	}
+	writeJSON(w, http.StatusOK, breakdown)
+}
+
 // --- Schedule Management ----------------------------------------------
 
 // scheduleStatusResponse is the JSON response for GET /api/v1/schedule/status.
 type scheduleStatusResponse struct {
+	Enabled   bool                          `json:"enabled"`
 	Timezone  string                        `json:"timezone"`
 	Pipelines []scheduler.ScheduledPipeline `json:"pipelines"`
 }
@@ -370,6 +410,7 @@ func (h *handlers) getScheduleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, scheduleStatusResponse{
+		Enabled:   h.cfg.Scheduler.Enabled,
 		Timezone:  h.cfg.Scheduler.Timezone,
 		Pipelines: pipelines,
 	})
@@ -426,4 +467,117 @@ func (h *handlers) updatePipelineSchedule(w http.ResponseWriter, r *http.Request
 		"pipeline": name,
 		"enabled":  req.Enabled,
 	})
+}
+
+// --- Secrets (write-only; values never leave the process) -------------
+
+type putSecretsRequest struct {
+	Secrets map[string]string `json:"secrets"`
+}
+
+// putSecrets merges secrets into the secrets file at 0600 (G2.5). The
+// response carries NAMES only (G2.1/G2.8). The running Config is immutable,
+// so a restart is required before the new values reach any consumer.
+func (h *handlers) putSecrets(w http.ResponseWriter, r *http.Request) {
+	var req putSecretsRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("api: invalid JSON: %w", err))
+		return
+	}
+
+	names, err := config.SaveSecrets(r.Context(), h.cfg.Paths.SecretsFile, req.Secrets)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("api: save secrets: %w", err))
+		return
+	}
+
+	log.Info().
+		Int("count", len(names)).
+		Msg("api: secrets written at 0600; restart required to apply")
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":           "ok",
+		"names":            names,
+		"restart_required": true,
+	})
+}
+
+// getSecrets lists which secret NAMES exist — never their values.
+func (h *handlers) getSecrets(w http.ResponseWriter, r *http.Request) {
+	names, err := config.SecretNames(r.Context(), h.cfg.Paths.SecretsFile)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, fmt.Errorf("api: read secret names: %w", err))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"names": names})
+}
+
+// --- PUT /settings (v1.133.0) ---
+
+type putSettingsRequest struct {
+	Settings map[string]any `json:"settings"`
+}
+
+func (h *handlers) putSettings(w http.ResponseWriter, r *http.Request) {
+	var req putSettingsRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("api: invalid JSON: %w", err))
+		return
+	}
+	if req.Settings == nil {
+		writeError(w, http.StatusBadRequest, errors.New("api: settings field is required"))
+		return
+	}
+
+	// Typed errors decide the status: ErrSettingsValidation -> 400,
+	// ErrSettingsOutsideDataRoot -> 409, anything else is I/O -> 500.
+	// This avoids the putSecrets defect where EVERY error becomes 400.
+	dataRoot := filepath.Dir(h.cfg.Paths.MemoryDir)
+	dst := filepath.Join(dataRoot, "settings.yaml")
+	src := h.cfg.Paths.SettingsPath
+	if src != dst && src != config.DefaultSettingsPath {
+		writeError(w, http.StatusConflict, fmt.Errorf("api: settings are read from %q (AILOOP_SETTINGS); edit that file directly or unset the override to use %q", src, dst))
+		return
+	}
+	changed, err := config.SaveSettings(r.Context(), src, dst, dataRoot, req.Settings)
+	if err != nil {
+		switch {
+		case errors.Is(err, config.ErrSettingsValidation):
+			writeError(w, http.StatusBadRequest, fmt.Errorf("api: %w", err))
+		case errors.Is(err, config.ErrSettingsOutsideDataRoot):
+			writeError(w, http.StatusConflict, fmt.Errorf("api: %w", err))
+		default:
+			log.Error().Err(err).Msg("api: save settings I/O failure")
+			writeError(w, http.StatusInternalServerError, fmt.Errorf("api: save settings: %w", err))
+		}
+		return
+	}
+
+	log.Info().
+		Int("changed", len(changed)).
+		Str("path", dst).
+		Msg("api: settings written; restart required to apply")
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":           "ok",
+		"changed":          changed,
+		"restart_required": true,
+		"path":             dst,
+	})
+}
+
+// getSettings returns the 8 allowlisted settings fields from the live config.
+// The UI reads these to populate the form; PUT /settings writes changes.
+func (h *handlers) getSettings(w http.ResponseWriter, r *http.Request) {
+	settings := map[string]any{
+		"budget.daily_limit_usd":           h.cfg.Budget.DailyLimitUSD,
+		"budget.max_requests_per_minute":   h.cfg.Budget.MaxRequestsPerMinute,
+		"budget.cost_per_1k_input_tokens":  h.cfg.Budget.CostPer1kInputTokens,
+		"budget.cost_per_1k_output_tokens": h.cfg.Budget.CostPer1kOutputTokens,
+		"budget.backoff_base_seconds":      h.cfg.Budget.BackoffBaseSeconds,
+		"scheduler.enabled":                h.cfg.Scheduler.Enabled,
+		"pipeline.require_review":          h.cfg.Pipeline.RequireReview,
+		"logging.level":                    h.cfg.Logging.Level,
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"settings": settings})
 }

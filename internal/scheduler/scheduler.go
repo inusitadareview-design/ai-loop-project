@@ -28,6 +28,7 @@ import (
 	"github.com/rs/zerolog/log"
 	"gopkg.in/yaml.v3"
 
+	"github.com/SEU_USUARIO/ai-loop-project/internal/alerts"
 	"github.com/SEU_USUARIO/ai-loop-project/internal/engine"
 	"github.com/SEU_USUARIO/ai-loop-project/internal/events"
 	"github.com/SEU_USUARIO/ai-loop-project/internal/observability"
@@ -67,6 +68,8 @@ type Scheduler struct {
 	// stopCh signals Start() to return.
 	stopCh chan struct{}
 	hub    events.Broadcaster
+
+	alertManager *alerts.Manager // Sprint 18c: failure/pause alerts
 }
 
 // New builds a Scheduler wired to the project's engine, config and logger.
@@ -83,11 +86,21 @@ func New(engine *engine.Engine, cfg *config.Config, logger *observability.Logger
 	// Use the configured memory_dir for failure counters.
 	memoryDir := cfg.Paths.MemoryDir
 
-	if err := os.MkdirAll(locksDir, 0o750); err != nil {
+	if err := os.MkdirAll(locksDir, 0o700); err != nil {
 		return nil, fmt.Errorf("scheduler: create locks dir %q: %w", locksDir, err)
 	}
-	if err := os.MkdirAll(memoryDir, 0o750); err != nil {
+	// The creation mode does not apply to an existing path; force it (G2.5/G2.8).
+	// #nosec G302 -- a directory needs the traverse bit; 0600 makes it unusable. Not a secret file.
+	if err := os.Chmod(locksDir, 0o700); err != nil {
+		return nil, fmt.Errorf("scheduler: chmod locks dir: %w", err)
+	}
+	if err := os.MkdirAll(memoryDir, 0o700); err != nil {
 		return nil, fmt.Errorf("scheduler: create memory dir %q: %w", memoryDir, err)
+	}
+	// The creation mode does not apply to an existing path; force it (G2.5/G2.8).
+	// #nosec G302 -- a directory needs the traverse bit; 0600 makes it unusable. Not a secret file.
+	if err := os.Chmod(memoryDir, 0o700); err != nil {
+		return nil, fmt.Errorf("scheduler: chmod memory dir: %w", err)
 	}
 
 	staleDur := time.Duration(cfg.Scheduler.LockStaleSeconds) * time.Second
@@ -105,18 +118,22 @@ func New(engine *engine.Engine, cfg *config.Config, logger *observability.Logger
 		failLimit = 3
 	}
 
+	// Sprint 18c: initialize alert manager (nil if alerts disabled)
+	alertManager := alerts.NewManager(cfg.Alerts)
+
 	return &Scheduler{
-		engine:     engine,
-		cfg:        cfg,
-		logger:     logger,
-		locksDir:   locksDir,
-		memoryDir:  memoryDir,
-		parser:     cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow),
-		staleDur:   staleDur,
-		failLimit:  failLimit,
-		maxRunning: maxRunning,
-		stopCh:     make(chan struct{}),
-		hub:        events.NoopBroadcaster{},
+		engine:       engine,
+		cfg:          cfg,
+		logger:       logger,
+		locksDir:     locksDir,
+		memoryDir:    memoryDir,
+		parser:       cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow),
+		staleDur:     staleDur,
+		failLimit:    failLimit,
+		maxRunning:   maxRunning,
+		stopCh:       make(chan struct{}),
+		hub:          events.NoopBroadcaster{},
+		alertManager: alertManager,
 	}, nil
 }
 
@@ -369,8 +386,12 @@ func (s *Scheduler) acquireLock(pipelineName string) (func(), error) {
 
 	// Write our PID + timestamp atomically.
 	content := fmt.Sprintf("pid=%d\ntime=%d\n", os.Getpid(), time.Now().Unix())
-	if err := os.WriteFile(lockPath, []byte(content), 0o640); err != nil {
+	if err := os.WriteFile(lockPath, []byte(content), 0o600); err != nil {
 		return nil, fmt.Errorf("scheduler: create lock: %w", err)
+	}
+	// The creation mode does not apply to an existing path; force it (G2.5/G2.8).
+	if err := os.Chmod(lockPath, 0o600); err != nil {
+		return nil, fmt.Errorf("scheduler: chmod lock: %w", err)
 	}
 
 	release := func() {
@@ -439,8 +460,12 @@ func (s *Scheduler) recordFailure(pipelineName string) error {
 
 	path := s.failurePath(pipelineName)
 	content := strconv.Itoa(count)
-	if err := os.WriteFile(path, []byte(content), 0o640); err != nil {
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		return fmt.Errorf("scheduler: write failure counter: %w", err)
+	}
+	// The creation mode does not apply to an existing path; force it (G2.5/G2.8).
+	if err := os.Chmod(path, 0o600); err != nil {
+		return fmt.Errorf("scheduler: chmod failure counter: %w", err)
 	}
 
 	if count >= s.failLimit {
@@ -448,10 +473,26 @@ func (s *Scheduler) recordFailure(pipelineName string) error {
 			Str("pipeline", pipelineName).
 			Int("failures", count).
 			Msg("scheduler: pipeline paused due to consecutive failures")
-			// Broadcast: pipeline paused due to failures
+
+		// Broadcast: pipeline paused due to failures
 		s.broadcast("pipeline_paused", pipelineName, map[string]interface{}{
 			"failures": count,
 		})
+
+		// Sprint 18c: send external alert (async, non-fatal)
+		if s.alertManager != nil {
+			s.alertManager.SendAsync(alerts.Alert{
+				Pipeline:  pipelineName,
+				Event:     "pipeline_paused",
+				Severity:  "critical",
+				Message:   fmt.Sprintf("Pipeline paused after %d consecutive failures. Manual intervention required.", count),
+				Timestamp: time.Now(),
+				Metadata: map[string]interface{}{
+					"failures":   count,
+					"fail_limit": s.failLimit,
+				},
+			})
+		}
 	}
 	return nil
 }
@@ -460,6 +501,7 @@ func (s *Scheduler) recordFailure(pipelineName string) error {
 // Returns 0 if the file does not exist or cannot be parsed.
 func (s *Scheduler) readFailureCount(pipelineName string) (int, error) {
 	path := s.failurePath(pipelineName)
+	// #nosec G304 -- failurePath derives from cfg.Paths.MemoryDir (boot-resolved) + pipelineName from callers gated by pipelineNameRegex or entry.Name()
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -637,8 +679,12 @@ func (s *Scheduler) UpdateSchedule(pipelineName string, enabled bool) error {
 		return fmt.Errorf("scheduler: marshal pipeline to YAML: %w", err)
 	}
 
-	if err := os.WriteFile(path, yamlBytes, 0o644); err != nil {
+	if err := os.WriteFile(path, yamlBytes, 0o600); err != nil {
 		return fmt.Errorf("scheduler: write pipeline file: %w", err)
+	}
+	// The creation mode does not apply to an existing path; force it (G2.5/G2.8).
+	if err := os.Chmod(path, 0o600); err != nil {
+		return fmt.Errorf("scheduler: chmod pipeline file: %w", err)
 	}
 
 	log.Info().

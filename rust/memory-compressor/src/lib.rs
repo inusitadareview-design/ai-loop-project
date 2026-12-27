@@ -6,15 +6,15 @@
 //!
 //! Guardrails enforced by this crate:
 //! - I5   — Immutable & Compressed Memory: this crate is the ONLY Rust
-//!          entity authorized to produce compressed memory snapshots.
-//!          The output is deterministic so the cache-engine can key on
-//!          it and avoid re-compression on identical inputs.
+//!   entity authorized to produce compressed memory snapshots.
+//!   The output is deterministic so the cache-engine can key on
+//!   it and avoid re-compression on identical inputs.
 //! - G3.1 — Append-only preservation: this crate NEVER deletes anything.
-//!          It receives an in-memory slice of events and returns a new
-//!          `String`. The Go memory package is responsible for keeping
-//!          the originals for 7 days (decision tree D4).
+//!   It receives an in-memory slice of events and returns a new
+//!   `String`. The Go memory package is responsible for keeping
+//!   the originals for 7 days (decision tree D4).
 //! - G5.2 — No `unwrap()` / `expect()` in production code; every
-//!          fallible public function returns `Result<T, E>`.
+//!   fallible public function returns `Result<T, E>`.
 //!
 //! Dependency-free (Rust standard library only) so it builds offline.
 
@@ -92,7 +92,7 @@ const SNAPSHOT_VERSION: &str = "v1";
 /// count (not byte length). Empty string yields 0. Result is rounded UP.
 /// Cannot fail.
 pub fn estimate_tokens(text: &str) -> usize {
-    (text.chars().count() + 3) / 4
+    text.chars().count().div_ceil(4)
 }
 
 /// Compresses a batch of append-only memory events into a deterministic

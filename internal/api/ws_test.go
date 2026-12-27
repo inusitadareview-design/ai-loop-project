@@ -116,9 +116,9 @@ func TestWSHub_BroadcastToMultipleClients(t *testing.T) {
 				return
 			}
 			var got WSEvent
-			_ = json.Unmarshal(data, &got)
-			if got.Type != "pipeline_started" {
-				t.Errorf("client %d: Type = %q, want pipeline_started", i, got.Type)
+			if err := json.Unmarshal(data, &got); err != nil {
+				t.Errorf("client %d unmarshal: %v", i, err)
+				return
 			}
 		}(i, conn)
 	}

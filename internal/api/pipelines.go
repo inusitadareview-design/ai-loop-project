@@ -34,117 +34,31 @@ import (
 // Prevents path traversal attacks (G2.2).
 var pipelineNameRegex = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 
-// pipelineCreateRequest is the JSON body for POST /api/v1/pipelines.
-type pipelineCreateRequest struct {
-	Name        string          `json:"name"`
-	Description string          `json:"description"`
-	Schedule    scheduleRequest `json:"schedule"`
-	Model       modelRequest    `json:"model"`
-	Stages      []stageRequest  `json:"stages"`
-	Limits      limitsRequest   `json:"limits"`
-	Cache       cacheRequest    `json:"cache"`
-}
-
-type scheduleRequest struct {
-	Enabled bool   `json:"enabled"`
-	Cron    string `json:"cron"`
-}
-
-type modelRequest struct {
-	Preferred   string   `json:"preferred"`
-	Fallbacks   []string `json:"fallbacks"`
-	MaxTokens   int      `json:"max_tokens"`
-	Temperature float64  `json:"temperature"`
-}
-
-type stageRequest struct {
-	ID          string   `json:"id"`
-	Action      string   `json:"action"`
-	DependsOn   []string `json:"depends_on"`
-	PromptFile  string   `json:"prompt_file"`
-	InputKeys   []string `json:"input_keys"`
-	OutputKey   string   `json:"output_key"`
-	Criteria    []string `json:"criteria"`
-	EndpointEnv string   `json:"endpoint_env"`
-}
-
-type limitsRequest struct {
-	RequireReview      bool    `json:"require_review"`
-	MaxCostPerRunUSD   float64 `json:"max_cost_per_run_usd"`
-	MaxRetriesPerStage int     `json:"max_retries_per_stage"`
-	DeadLoopFailures   int     `json:"dead_loop_failures"`
-}
-
-type cacheRequest struct {
-	Enabled    bool `json:"enabled"`
-	TTLMinutes int  `json:"ttl_minutes"`
-}
-
 // createPipeline creates a new pipeline YAML file from JSON request body.
 // Validates name format (G2.2), checks for duplicates, and writes to disk.
 func (h *handlers) createPipeline(w http.ResponseWriter, r *http.Request) {
-	var req pipelineCreateRequest
+	p := &engine.Pipeline{}
 
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(r.Body).Decode(p); err != nil {
 		writeError(w, http.StatusBadRequest,
 			fmt.Errorf("api: invalid JSON: %w", err))
 		return
 	}
 
 	// G2.2: validate pipeline name format (prevent path traversal).
-	if !pipelineNameRegex.MatchString(req.Name) {
+	if !pipelineNameRegex.MatchString(p.Name) {
 		writeError(w, http.StatusBadRequest,
 			fmt.Errorf("api: invalid pipeline name %q (must match %s)",
-				req.Name, pipelineNameRegex.String()))
+				p.Name, pipelineNameRegex.String()))
 		return
 	}
 
 	// Check if pipeline already exists.
-	path := filepath.Join(h.cfg.Paths.PipelinesDir, req.Name+".yaml")
+	path := filepath.Join(h.cfg.Paths.PipelinesDir, p.Name+".yaml")
 	if _, err := os.Stat(path); err == nil {
 		writeError(w, http.StatusConflict,
-			fmt.Errorf("api: pipeline %q already exists", req.Name))
+			fmt.Errorf("api: pipeline %q already exists", p.Name))
 		return
-	}
-
-	// Convert request to engine.Pipeline struct.
-	p := &engine.Pipeline{
-		Name:        req.Name,
-		Description: req.Description,
-		Schedule: engine.Schedule{
-			Enabled: req.Schedule.Enabled,
-			Cron:    req.Schedule.Cron,
-		},
-		Model: engine.Model{
-			Preferred:   req.Model.Preferred,
-			Fallbacks:   req.Model.Fallbacks,
-			MaxTokens:   req.Model.MaxTokens,
-			Temperature: req.Model.Temperature,
-		},
-		Limits: engine.Limits{
-			RequireReview:      req.Limits.RequireReview,
-			MaxCostPerRunUSD:   req.Limits.MaxCostPerRunUSD,
-			MaxRetriesPerStage: req.Limits.MaxRetriesPerStage,
-			DeadLoopFailures:   req.Limits.DeadLoopFailures,
-		},
-		Cache: engine.Cache{
-			Enabled:    req.Cache.Enabled,
-			TTLMinutes: req.Cache.TTLMinutes,
-		},
-	}
-
-	// Convert stages.
-	for _, s := range req.Stages {
-		p.Stages = append(p.Stages, engine.Stage{
-			ID:          s.ID,
-			Action:      s.Action,
-			DependsOn:   s.DependsOn,
-			PromptFile:  s.PromptFile,
-			InputKeys:   s.InputKeys,
-			OutputKey:   s.OutputKey,
-			Criteria:    s.Criteria,
-			EndpointEnv: s.EndpointEnv,
-		})
 	}
 
 	// Validate pipeline structure.
@@ -163,15 +77,21 @@ func (h *handlers) createPipeline(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Write to disk.
-	if err := os.WriteFile(path, yamlBytes, 0o644); err != nil {
+	if err := os.WriteFile(path, yamlBytes, 0o600); err != nil {
 		writeError(w, http.StatusInternalServerError,
 			fmt.Errorf("api: write pipeline file: %w", err))
+		return
+	}
+	// The creation mode does not apply to an existing path; force it (G2.5/G2.8).
+	if err := os.Chmod(path, 0o600); err != nil {
+		writeError(w, http.StatusInternalServerError,
+			fmt.Errorf("api: chmod pipeline file: %w", err))
 		return
 	}
 
 	// I2: log creation.
 	log.Info().
-		Str("pipeline", req.Name).
+		Str("pipeline", p.Name).
 		Str("path", path).
 		Msg("api: pipeline created")
 
@@ -201,60 +121,22 @@ func (h *handlers) updatePipeline(w http.ResponseWriter, r *http.Request) {
 	}
 
 	path := filepath.Join(h.cfg.Paths.PipelinesDir, name+".yaml")
+	// #nosec G703 -- name validated by pipelineNameRegex at :117 before this filepath.Join
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		writeError(w, http.StatusNotFound,
 			fmt.Errorf("api: pipeline %q not found", name))
 		return
 	}
 
-	var req pipelineCreateRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	p := &engine.Pipeline{}
+	if err := json.NewDecoder(r.Body).Decode(p); err != nil {
 		writeError(w, http.StatusBadRequest,
 			fmt.Errorf("api: invalid JSON: %w", err))
 		return
 	}
 
 	// Ensure request name matches URL param.
-	req.Name = name
-
-	// Convert request to engine.Pipeline struct (same logic as createPipeline).
-	p := &engine.Pipeline{
-		Name:        req.Name,
-		Description: req.Description,
-		Schedule: engine.Schedule{
-			Enabled: req.Schedule.Enabled,
-			Cron:    req.Schedule.Cron,
-		},
-		Model: engine.Model{
-			Preferred:   req.Model.Preferred,
-			Fallbacks:   req.Model.Fallbacks,
-			MaxTokens:   req.Model.MaxTokens,
-			Temperature: req.Model.Temperature,
-		},
-		Limits: engine.Limits{
-			RequireReview:      req.Limits.RequireReview,
-			MaxCostPerRunUSD:   req.Limits.MaxCostPerRunUSD,
-			MaxRetriesPerStage: req.Limits.MaxRetriesPerStage,
-			DeadLoopFailures:   req.Limits.DeadLoopFailures,
-		},
-		Cache: engine.Cache{
-			Enabled:    req.Cache.Enabled,
-			TTLMinutes: req.Cache.TTLMinutes,
-		},
-	}
-
-	for _, s := range req.Stages {
-		p.Stages = append(p.Stages, engine.Stage{
-			ID:          s.ID,
-			Action:      s.Action,
-			DependsOn:   s.DependsOn,
-			PromptFile:  s.PromptFile,
-			InputKeys:   s.InputKeys,
-			OutputKey:   s.OutputKey,
-			Criteria:    s.Criteria,
-			EndpointEnv: s.EndpointEnv,
-		})
-	}
+	p.Name = name
 
 	if err := p.Validate(); err != nil {
 		writeError(w, http.StatusBadRequest,
@@ -269,9 +151,17 @@ func (h *handlers) updatePipeline(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := os.WriteFile(path, yamlBytes, 0o644); err != nil {
+	// #nosec G703 -- path derived from p.Name validated by p.Validate() (pipelineNameRegex) at :140 before Marshal/WriteFile
+	if err := os.WriteFile(path, yamlBytes, 0o600); err != nil {
 		writeError(w, http.StatusInternalServerError,
 			fmt.Errorf("api: write pipeline file: %w", err))
+		return
+	}
+	// The creation mode does not apply to an existing path; force it (G2.5/G2.8).
+	// #nosec G703 -- same path as :153, already validated by p.Validate() (pipelineNameRegex)
+	if err := os.Chmod(path, 0o600); err != nil {
+		writeError(w, http.StatusInternalServerError,
+			fmt.Errorf("api: chmod pipeline file: %w", err))
 		return
 	}
 
@@ -305,6 +195,7 @@ func (h *handlers) deletePipeline(w http.ResponseWriter, r *http.Request) {
 	}
 
 	path := filepath.Join(h.cfg.Paths.PipelinesDir, name+".yaml")
+	// #nosec G703 -- name validated by pipelineNameRegex at :188 before this filepath.Join
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		writeError(w, http.StatusNotFound,
 			fmt.Errorf("api: pipeline %q not found", name))
@@ -318,6 +209,7 @@ func (h *handlers) deletePipeline(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// #nosec G703 -- same path as :195, already validated by pipelineNameRegex at :188
 	if err := os.Remove(path); err != nil {
 		writeError(w, http.StatusInternalServerError,
 			fmt.Errorf("api: delete pipeline file: %w", err))
@@ -413,6 +305,7 @@ func (h *handlers) getTemplateContent(w http.ResponseWriter, r *http.Request) {
 	path := filepath.Join(templateDir, name+".md")
 
 	// Verify file exists
+	// #nosec G703 -- name validated by templateNameRegex at :293 before this filepath.Join; templateDir is a boot-resolved constant
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		writeError(w, http.StatusNotFound,
 			fmt.Errorf("api: template %q not found", name))
@@ -420,6 +313,7 @@ func (h *handlers) getTemplateContent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Read content
+	// #nosec G304,G703 -- same path as :303, already validated by templateNameRegex at :298; templateDir is a boot-resolved constant
 	content, err := os.ReadFile(path)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError,

@@ -49,6 +49,46 @@ func (e *SoftError) Error() string {
 		e.URL, truncate([]byte(e.Body), 200))
 }
 
+// AuthError represents a 401 Unauthorized response. Retrying elsewhere
+// is futile — the credential is invalid or expired. The engine should
+// escalate to the human operator (20a: "401 escalate").
+type AuthError struct {
+	URL  string
+	Body string
+}
+
+func (e *AuthError) Error() string {
+	return fmt.Sprintf("router: authentication failed (401) on %s: %s",
+		e.URL, truncate([]byte(e.Body), 200))
+}
+
+// ModelGoneError represents a 404 Not Found response, typically meaning
+// the model has been discontinued by the provider. The engine should
+// remove it from the fallback chain and alert the operator (20a:
+// "404 drop model + alert").
+type ModelGoneError struct {
+	URL  string
+	Body string
+}
+
+func (e *ModelGoneError) Error() string {
+	return fmt.Sprintf("router: model not found (404) on %s: %s",
+		e.URL, truncate([]byte(e.Body), 200))
+}
+
+// PayloadTooLargeError represents a 400 response indicating the request
+// payload exceeds the provider's limits (e.g. context length). The
+// engine may reduce max_tokens and retry (20a: "400 reduce max_tokens").
+type PayloadTooLargeError struct {
+	URL  string
+	Body string
+}
+
+func (e *PayloadTooLargeError) Error() string {
+	return fmt.Sprintf("router: payload too large (400) on %s: %s",
+		e.URL, truncate([]byte(e.Body), 500))
+}
+
 // Retry budget constants (decision tree D1). Change deliberately.
 const (
 	maxRetries5xx     = 3
@@ -58,6 +98,19 @@ const (
 	baseDelay         = 2 * time.Second
 	maxDelay          = 30 * time.Second
 )
+
+// unknownProvider is logged when the caller did not supply a logical name.
+// It is deliberately NOT the URL: a URL in the provider field breaks every
+// grouping-by-provider view (I2).
+const unknownProvider = "unknown"
+
+// providerFor resolves the logical provider name for a URL.
+func providerFor(req CallRequest, url string) string {
+	if name, ok := req.Providers[url]; ok && strings.TrimSpace(name) != "" {
+		return name
+	}
+	return unknownProvider
+}
 
 // CallRequest describes an outbound HTTP call to an AI provider.
 type CallRequest struct {
@@ -74,6 +127,12 @@ type CallRequest struct {
 	// Bodies maps each URL to its OWN payload. REQUIRED because model IDs
 	// AND payload shapes are provider-specific (G1.2).
 	Bodies map[string][]byte
+
+	// Providers maps each URL to its LOGICAL provider name ("omniroute",
+	// "openrouter"). I2 requires the log's provider field to carry the name,
+	// never the resolved URL. Absent entries log "unknown" — the endpoint is
+	// already recorded in its own `url` field, so nothing is lost.
+	Providers map[string]string
 
 	// Timeout is the per-attempt timeout, clamped to the remaining parent
 	// deadline so an attempt never outlives the request envelope.
@@ -101,29 +160,56 @@ type Client struct {
 	rand      *rand.Rand
 	backoffFn func(attempt int) time.Duration
 
+	// maxRateLimitRetries caps the 429 retry loop. 0 or negative keeps the
+	// built-in default, so an absent config value preserves behaviour (G6.1).
+	// Set once at construction from cfg.Routing.MaxRequestsRetries.
+	maxRateLimitRetries int
+
 	baseTransport *http.Transport
 	transports    sync.Map // url -> tracer-wrapped RoundTripper (cached)
+
+	// health tracks per-provider unhealthy state for 20a self-healing.
+	health *ProviderHealthTracker
 }
 
 // NewClient builds a Client wired to the project's Tracer.
 func NewClient(tracer *observability.Tracer) *Client {
 	return &Client{
 		tracer: tracer,
-		rand:   rand.New(rand.NewSource(time.Now().UnixNano())),
+		// #nosec G404 -- jitter for retry backoff, not cryptography (RULES -> Static
+		// analysis names this case). This waiver says NOTHING about goroutine safety:
+		// the seeded *rand.Rand is still unguarded, the race is registered in STATUS
+		// section 4, and max_concurrent_pipelines pinned to 1 only MASKS it.
+		rand: rand.New(rand.NewSource(time.Now().UnixNano())),
 		baseTransport: &http.Transport{
 			MaxIdleConns:        32,
 			MaxIdleConnsPerHost: 8,
 			IdleConnTimeout:     90 * time.Second,
 		},
+		health: NewProviderHealthTracker(),
 	}
 }
 
-// transportFor returns a cached, tracer-wrapped transport for the URL.
-// The connection pool lives in baseTransport, so wrapping per URL does
-// not defeat pooling. Falls back to http.DefaultTransport when the Client
-// was built as a zero value (unit tests of pure helpers).
-func (c *Client) transportFor(url string) http.RoundTripper {
-	if v, ok := c.transports.Load(url); ok {
+// SetRateLimitRetries caps the 429 retry loop from configuration.
+// n <= 0 keeps the built-in default (G6.1: absent config = current behaviour).
+func (c *Client) SetRateLimitRetries(n int) { c.maxRateLimitRetries = n }
+
+// rateLimitRetries is the effective 429 cap for this client.
+func (c *Client) rateLimitRetries() int {
+	if c.maxRateLimitRetries > 0 {
+		return c.maxRateLimitRetries
+	}
+	return maxRetries429
+}
+
+// transportFor returns a cached, tracer-wrapped transport. The cache key
+// includes the provider name: a first call without the Providers map must not
+// permanently pin "unknown" onto a URL that a later call names correctly.
+// The connection pool lives in baseTransport, so wrapping per key does not
+// defeat pooling.
+func (c *Client) transportFor(url, provider string) http.RoundTripper {
+	key := provider + "|" + url
+	if v, ok := c.transports.Load(key); ok {
 		return v.(http.RoundTripper)
 	}
 	var base http.RoundTripper = c.baseTransport
@@ -132,9 +218,9 @@ func (c *Client) transportFor(url string) http.RoundTripper {
 	}
 	wrapped := base
 	if c.tracer != nil {
-		wrapped = c.tracer.WrapTransport(base, url)
+		wrapped = c.tracer.WrapTransport(base, provider)
 	}
-	actual, _ := c.transports.LoadOrStore(url, wrapped)
+	actual, _ := c.transports.LoadOrStore(key, wrapped)
 	return actual.(http.RoundTripper)
 }
 
@@ -168,6 +254,20 @@ func (c *Client) Call(ctx context.Context, req CallRequest) (*CallResponse, erro
 			return nil, err
 		}
 
+		// 20a: auth/model-gone/payload errors also abort the chain.
+		var authErr *AuthError
+		if errors.As(err, &authErr) {
+			return nil, err
+		}
+		var modelGoneErr *ModelGoneError
+		if errors.As(err, &modelGoneErr) {
+			return nil, err
+		}
+		var payloadErr *PayloadTooLargeError
+		if errors.As(err, &payloadErr) {
+			return nil, err
+		}
+
 		// SoftError: provider quota — skip immediately, no backoff.
 		var softErr *SoftError
 		if errors.As(err, &softErr) {
@@ -193,6 +293,11 @@ func (c *Client) callURL(ctx context.Context, req CallRequest, url string) (*Cal
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("router: %w", err)
+		}
+
+		// 20a: skip unhealthy providers early.
+		if !c.health.IsHealthy(url) {
+			return nil, fmt.Errorf("router: provider %s is unhealthy (cooldown active)", url)
 		}
 
 		result, latency, err := c.doOnce(ctx, req, url)
@@ -233,7 +338,7 @@ func (c *Client) callURL(ctx context.Context, req CallRequest, url string) (*Cal
 			}, nil
 
 		case result.StatusCode == http.StatusTooManyRequests:
-			if attempt429 >= maxRetries429 {
+			if attempt429 >= c.rateLimitRetries() {
 				return nil, fmt.Errorf("router: 429 rate limit on %s exhausted after %d attempts: body=%s",
 					url, attempt429+1, truncate(result.Body, 200))
 			}
@@ -259,8 +364,42 @@ func (c *Client) callURL(ctx context.Context, req CallRequest, url string) (*Cal
 			}
 			continue
 
+		case result.StatusCode == http.StatusUnauthorized:
+			// 20a: 401 escalate — credential is invalid, never retry.
+			return nil, &AuthError{
+				URL:  url,
+				Body: truncate(result.Body, 500),
+			}
+
+		case result.StatusCode == http.StatusNotFound:
+			// 20a: 404 drop model — model discontinued, engine should remove from chain.
+			return nil, &ModelGoneError{
+				URL:  url,
+				Body: truncate(result.Body, 500),
+			}
+
+		case result.StatusCode == http.StatusBadRequest:
+			// 20a: 400 — check for payload-too-large indicators.
+			bodyStr := strings.ToLower(string(result.Body))
+			if strings.Contains(bodyStr, "too large") ||
+				strings.Contains(bodyStr, "too long") ||
+				strings.Contains(bodyStr, "context length") ||
+				strings.Contains(bodyStr, "max_tokens") ||
+				strings.Contains(bodyStr, "token") && strings.Contains(bodyStr, "exceed") {
+				return nil, &PayloadTooLargeError{
+					URL:  url,
+					Body: truncate(result.Body, 500),
+				}
+			}
+			// Generic 400 — client error, abort chain.
+			return nil, &ClientError{
+				StatusCode: result.StatusCode,
+				URL:        url,
+				Body:       truncate(result.Body, 500),
+			}
+
 		case result.StatusCode >= 400 && result.StatusCode < 500:
-			// Anti-ban clause: NEVER retry 4xx, abort the whole chain.
+			// Anti-ban clause: NEVER retry other 4xx, abort the whole chain.
 			return nil, &ClientError{
 				StatusCode: result.StatusCode,
 				URL:        url,
@@ -269,7 +408,9 @@ func (c *Client) callURL(ctx context.Context, req CallRequest, url string) (*Cal
 
 		case result.StatusCode >= 500:
 			if attempt5xx >= maxRetries5xx {
-				return nil, fmt.Errorf("router: server error %d on %s after %d attempts: body=%s",
+				// 20a: mark provider unhealthy after exhausting 5xx retries.
+				c.health.MarkUnhealthy(url)
+				return nil, fmt.Errorf("router: server error %d on %s after %d attempts (provider marked unhealthy): body=%s",
 					result.StatusCode, url, attempt5xx+1, truncate(result.Body, 200))
 			}
 			attempt5xx++
@@ -336,7 +477,7 @@ func (c *Client) doOnce(ctx context.Context, req CallRequest, url string) (*http
 	}
 	httpReq.Header.Set("Accept", "application/json")
 
-	client := &http.Client{Transport: c.transportFor(url)}
+	client := &http.Client{Transport: c.transportFor(url, providerFor(req, url))}
 
 	start := time.Now()
 	resp, err := client.Do(httpReq)

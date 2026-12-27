@@ -23,7 +23,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -69,7 +68,7 @@ func (e *Engine) gitPublish(
 	}
 
 	// 2. Read GitHub PAT from env var (G2.1 — never hardcoded).
-	pat := os.Getenv(cfg.PATEnvVar)
+	pat := e.lookupSecret(cfg.PATEnvVar)
 	if pat == "" {
 		return "", fmt.Errorf("git_publish: env var %q not set (required for GitHub API access, G2.1)", cfg.PATEnvVar)
 	}
@@ -101,7 +100,7 @@ func (e *Engine) gitPublish(
 		"Slug":      slug,
 	}
 	// Sprint 17d: branch usa timestamp completo (não mais só data)
-	branchName := renderTemplateString(cfg.BranchPrefix+"{{.Timestamp}}", metadata)
+	branchName := renderTemplateString(cfg.BranchPrefix+"{{.Date}}", metadata)
 	filePath := renderTemplateString(cfg.FilePath, metadata)
 
 	// 6. Call GitHub API (with retry for transient errors).

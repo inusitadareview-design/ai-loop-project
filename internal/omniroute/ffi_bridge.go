@@ -1,7 +1,7 @@
 package omniroute
 
 /*
-#cgo LDFLAGS: -L${SRCDIR}/../../pkg/ffi -l:libailoop_ffi.a -lm -ldl -lpthread
+#cgo LDFLAGS: -L${SRCDIR}/../../pkg/ffi -lailoop_ffi -lm -ldl -lpthread
 #cgo CFLAGS: -I${SRCDIR}/../../pkg/ffi
 #include <stdlib.h>
 #include "ailoop_ffi.h"

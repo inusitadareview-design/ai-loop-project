@@ -49,10 +49,11 @@ type DraftPublish struct {
 type PipelineStatus string
 
 const (
-	StatusCompleted PipelineStatus = "completed"
-	StatusFailed    PipelineStatus = "failed"
-	StatusCancelled PipelineStatus = "cancelled"
-	StatusPaused    PipelineStatus = "paused" // G4.1: dead-loop protection
+	StatusCompleted      PipelineStatus = "completed"
+	StatusFailed         PipelineStatus = "failed"
+	StatusCancelled      PipelineStatus = "cancelled"
+	StatusPaused         PipelineStatus = "paused"          // G4.1: dead-loop protection
+	StatusAwaitingReview PipelineStatus = "awaiting_review" // 21g: review gate
 )
 
 // PipelineResult holds the final state of a pipeline run.
@@ -75,6 +76,7 @@ type Draft struct {
 	AllOutputs      map[string]string `json:"all_outputs"`
 	ReviewCriteria  []string          `json:"review_criteria,omitempty"`  // NEW: Sprint 15 15d
 	ReviewReasoning string            `json:"review_reasoning,omitempty"` // NEW: Sprint 15 15d (placeholder for 15d-p2)
+	ReviewGate      string            `json:"review_gate,omitempty"`      // 21g: pull_request|local_draft|both
 }
 
 // Engine orchestrates pipeline execution.
@@ -197,6 +199,9 @@ func (e *Engine) maybeCompressAsync(pipelineCtx context.Context, p *Pipeline) {
 
 	// Count events appended in this run (heuristic: use pipeline start event as marker).
 	// We use a detached context so compression continues even if the pipeline ctx is canceled.
+	// #nosec G118 -- the detached context is deliberate and documented above:
+	// compression must survive pipeline cancellation, and it is bounded by the
+	// 30s timeout on the next line, so it cannot outlive the request indefinitely.
 	go func() {
 		compressCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
@@ -321,6 +326,47 @@ func (e *Engine) Run(ctx context.Context, p *Pipeline) (*PipelineResult, error) 
 			return result, result.Error
 		}
 
+		// 21g: review gate before git_publish.
+		// If the pipeline has a review_gate that requires local approval
+		// and this stage is git_publish, save a draft and pause.
+		if stage.Action == "git_publish" {
+			gate := effectiveReviewGate(p)
+			if gate == "local_draft" || gate == "both" {
+				var reviewCriteria []string
+				for _, s := range p.Stages {
+					if s.Action == "self_review" && len(s.Criteria) > 0 {
+						reviewCriteria = s.Criteria
+						break
+					}
+				}
+				draftPath, draftErr := e.saveDraft(p, stage, result.Outputs, reviewCriteria, "", gate)
+				if draftErr != nil {
+					result.Status = StatusFailed
+					result.Error = fmt.Errorf("engine: save draft for review gate: %w", draftErr)
+					return result, result.Error
+				}
+				log.Info().
+					Str("pipeline", p.Name).
+					Str("stage", stage.ID).
+					Str("review_gate", gate).
+					Str("path", draftPath).
+					Msg("engine: review gate paused before git_publish (21g)")
+				e.recordEvent(ctx, memory.Event{
+					ID:         fmt.Sprintf("%s-review-gate-%d", p.Name, time.Now().UnixNano()),
+					PipelineID: p.Name,
+					StageID:    stage.ID,
+					Type:       "review_gate_paused",
+					Timestamp:  time.Now().Unix(),
+					Data: map[string]interface{}{
+						"review_gate": gate,
+						"draft_path":  draftPath,
+					},
+				})
+				result.Status = StatusAwaitingReview
+				return result, nil
+			}
+		}
+
 		output, err := e.executeStage(ctx, p, stage, result.Outputs)
 		if err != nil {
 			result.Status = StatusFailed
@@ -343,6 +389,40 @@ func (e *Engine) Run(ctx context.Context, p *Pipeline) (*PipelineResult, error) 
 					"error": result.Error.Error(),
 				},
 			})
+
+			// 20b: if healing is enabled, generate a deterministic remediation plan
+			// and persist it as a pending event for the venue dashboard (G3.2).
+			// Default-off (G6.1): absent healing block or enabled:false = byte-identical behaviour.
+			if p.Healing != nil && p.Healing.Enabled {
+				plan, diagErr := DiagnoseFailure(ctx, stage.ID, err)
+				if diagErr != nil {
+					log.Warn().
+						Str("pipeline", p.Name).
+						Str("stage", stage.ID).
+						Err(diagErr).
+						Msg("engine: healing diagnosis failed; continuing without plan")
+				} else {
+					// D2: TargetModel comes from pipeline YAML's preferred model.
+					// NOTE: this may be an OmniRoute combo alias (e.g. "loop-writer"),
+					// not a resolved model ID. Combo -> model resolution is work for
+					// the LLM Doctor (v1.1), not the deterministic call site.
+					plan.TargetModel = p.Model.Preferred
+					e.recordEvent(ctx, memory.Event{
+						ID:         fmt.Sprintf("%s-%s-healing-%d", p.Name, stage.ID, time.Now().UnixNano()),
+						PipelineID: p.Name,
+						StageID:    stage.ID,
+						Type:       "healing_plan_pending",
+						Timestamp:  time.Now().Unix(),
+						Data: map[string]interface{}{
+							"diagnosis":      plan.Diagnosis,
+							"operations":     plan.Operations,
+							"requires_human": plan.RequiresHuman,
+							"target_combo":   plan.TargetCombo,
+							"target_model":   plan.TargetModel,
+						},
+					})
+				}
+			}
 
 			return result, result.Error
 		}
@@ -555,7 +635,7 @@ func (e *Engine) realGenerate(ctx context.Context, p *Pipeline, stage Stage, inp
 	for i, ep := range endpoints {
 		names[i], baseURLs[i] = ep.Name, ep.URL
 	}
-	tg, err := buildProviderTargets(names, baseURLs, p, prompt, p.Model.Temperature)
+	tg, err := buildProviderTargetsWithLookup(names, baseURLs, p, prompt, p.Model.Temperature, e.lookupSecret)
 	if err != nil {
 		return "", fmt.Errorf("build provider targets: %w", err)
 	}
@@ -696,6 +776,7 @@ func (e *Engine) realGenerate(ctx context.Context, p *Pipeline, stage Stage, inp
 		Body:        bodyBytes,
 		AuthHeader:  tg.LegacyAuth,
 		Timeout:     time.Duration(e.cfg.Providers.TimeoutSeconds) * time.Second,
+		Providers:   tg.Providers,
 	})
 
 	if err != nil {
@@ -786,10 +867,12 @@ func (e *Engine) realGenerate(ctx context.Context, p *Pipeline, stage Stage, inp
 
 	// 5.5 (NEW) Record cost in memory store for budget tracking (G1.1, I5).
 	// Only record on successful call — failed calls don't cost money.
-	if e.store != nil && budgetResult.ProjectedCostUSD > 0 {
-		providerName := ""
-		if len(endpoints) > 0 {
-			providerName = endpoints[0].Name
+	// Zero-cost calls are recorded too: the health store and budget
+	// history need the complete series (v1.0 cost-event guard).
+	if e.store != nil {
+		providerName := tg.Providers[resp.ProviderUsed]
+		if providerName == "" {
+			providerName = "unknown"
 		}
 		costEvent := memory.Event{
 			ID:         fmt.Sprintf("%s-%s-cost-%d", p.Name, stage.ID, time.Now().UnixNano()),
@@ -900,7 +983,7 @@ func (e *Engine) realGenerate(ctx context.Context, p *Pipeline, stage Stage, inp
 			}
 
 			// Build provider targets for the corrective prompt
-			refineTG, err := buildProviderTargets(names, baseURLs, p, correctivePrompt, p.Model.Temperature)
+			refineTG, err := buildProviderTargetsWithLookup(names, baseURLs, p, correctivePrompt, p.Model.Temperature, e.lookupSecret)
 			if err != nil {
 				return "", fmt.Errorf("build provider targets for refinement: %w", err)
 			}
@@ -933,6 +1016,7 @@ func (e *Engine) realGenerate(ctx context.Context, p *Pipeline, stage Stage, inp
 				Body:        refineBodyBytes,
 				AuthHeader:  refineTG.LegacyAuth,
 				Timeout:     time.Duration(e.cfg.Providers.TimeoutSeconds) * time.Second,
+				Providers:   refineTG.Providers,
 			})
 			if err != nil {
 				return "", fmt.Errorf("router call for refinement: %w", err)
@@ -972,10 +1056,10 @@ func (e *Engine) realGenerate(ctx context.Context, p *Pipeline, stage Stage, inp
 			responseText = refineText
 
 			// Record refinement cost (G1.1)
-			if e.store != nil && refineBudgetResult.ProjectedCostUSD > 0 {
-				providerName := ""
-				if len(endpoints) > 0 {
-					providerName = endpoints[0].Name
+			if e.store != nil {
+				providerName := refineTG.Providers[refineResp.ProviderUsed]
+				if providerName == "" {
+					providerName = "unknown"
 				}
 				e.recordEvent(ctx, memory.Event{
 					ID:         fmt.Sprintf("%s-%s-refine-cost-%d-%d", p.Name, stage.ID, attempt, time.Now().UnixNano()),
@@ -1313,7 +1397,7 @@ func (e *Engine) realSelfReview(
 	for i, ep := range endpoints {
 		names[i], baseURLs[i] = ep.Name, ep.URL
 	}
-	tg, err := buildProviderTargets(names, baseURLs, p, reviewPrompt, 0.1)
+	tg, err := buildProviderTargetsWithLookup(names, baseURLs, p, reviewPrompt, 0.1, e.lookupSecret)
 	if err != nil {
 		return "", fmt.Errorf("build provider targets for review: %w", err)
 	}
@@ -1387,6 +1471,7 @@ func (e *Engine) realSelfReview(
 		Body:        bodyBytes,
 		AuthHeader:  tg.LegacyAuth,
 		Timeout:     time.Duration(e.cfg.Providers.TimeoutSeconds) * time.Second,
+		Providers:   tg.Providers,
 	})
 	if err != nil {
 		return "", fmt.Errorf("self_review router call: %w", err)
@@ -1442,11 +1527,11 @@ func (e *Engine) realSelfReview(
 		}
 	}
 
-	// 11. Record cost (G1.1) if any.
-	if e.store != nil && budgetResult.ProjectedCostUSD > 0 {
-		providerName := ""
-		if len(endpoints) > 0 {
-			providerName = endpoints[0].Name
+	// 11. Record cost (G1.1) — zero-cost calls included, same series contract.
+	if e.store != nil {
+		providerName := tg.Providers[resp.ProviderUsed]
+		if providerName == "" {
+			providerName = "unknown"
 		}
 		e.recordEvent(ctx, memory.Event{
 			ID:         fmt.Sprintf("%s-%s-cost-%d", p.Name, stage.ID, time.Now().UnixNano()),
@@ -1590,13 +1675,24 @@ type providerTargets struct {
 	URLs        []string
 	AuthHeaders map[string]string
 	Bodies      map[string][]byte
-	LegacyAuth  string // first key found; kept for backward compatibility
+	Providers   map[string]string // url → logical provider name (I2)
+	LegacyAuth  string            // first key found; kept for backward compatibility
 }
 
 // buildProviderTargets resolves endpoint path, auth key and payload for every
 // provider in the chain. Index 0 uses model.preferred; index i>0 uses
 // model.fallbacks[i-1]. Every marshal error is wrapped (G5.1).
 func buildProviderTargets(names, baseUrls []string, p *Pipeline, prompt string, temperature float64) (*providerTargets, error) {
+	return buildProviderTargetsWithLookup(names, baseUrls, p, prompt, temperature, os.Getenv)
+}
+
+// buildProviderTargetsWithLookup takes an injectable key resolver so the engine
+// can source keys from data/secrets.yaml. The 5-arg wrapper keeps the env-only
+// contract for existing callers and tests.
+func buildProviderTargetsWithLookup(names, baseUrls []string, p *Pipeline, prompt string, temperature float64, lookup func(string) string) (*providerTargets, error) {
+	if lookup == nil {
+		lookup = os.Getenv
+	}
 	if len(names) != len(baseUrls) {
 		return nil, fmt.Errorf("provider targets: names/baseUrls length mismatch (%d != %d)",
 			len(names), len(baseUrls))
@@ -1606,10 +1702,14 @@ func buildProviderTargets(names, baseUrls []string, p *Pipeline, prompt string, 
 		URLs:        make([]string, 0, len(names)),
 		AuthHeaders: make(map[string]string, len(names)),
 		Bodies:      make(map[string][]byte, len(names)),
+		Providers:   make(map[string]string, len(names)),
 	}
 
 	for i, name := range names {
-		path, isChat := providerAPIStyle(name)
+		path, isChat, err := providerAPIStyle(name)
+		if err != nil {
+			return nil, fmt.Errorf("provider targets: %w", err)
+		}
 		base := baseUrls[i]
 		if !strings.HasSuffix(base, "/v1") {
 			base = strings.TrimSuffix(base, "/") + "/v1"
@@ -1617,10 +1717,14 @@ func buildProviderTargets(names, baseUrls []string, p *Pipeline, prompt string, 
 		u := base + path
 		t.URLs = append(t.URLs, u)
 
+		// I2: the logical name must reach the tracer, never the resolved URL.
+		// Set before the auth lookup so it is populated even with no key.
+		t.Providers[u] = name
+
 		// Resolve THIS provider's key — never reuse another provider's key.
 		envVarNames := getEnvVarNames(name)
 		for _, envKey := range envVarNames {
-			if key := os.Getenv(envKey); key != "" {
+			if key := lookup(envKey); key != "" {
 				t.AuthHeaders[u] = "Bearer " + key
 				if t.LegacyAuth == "" {
 					t.LegacyAuth = "Bearer " + key
@@ -1777,7 +1881,7 @@ func (e *Engine) stubHTTPPost(
 			}
 		}
 
-		draftPath, err := e.saveDraft(p, stage, inputs, reviewCriteria, "")
+		draftPath, err := e.saveDraft(p, stage, inputs, reviewCriteria, "", effectiveReviewGate(p))
 		if err != nil {
 			return "", fmt.Errorf("engine: save draft: %w", err)
 		}
@@ -1825,6 +1929,19 @@ func (e *Engine) PublishDraft(ctx context.Context, dp DraftPublish) error {
 	return err
 }
 
+// effectiveReviewGate resolves the review gate for a pipeline.
+// If review_gate is set, use it. Otherwise fall back to require_review
+// for backward compatibility (G6.1: absent = current behaviour).
+func effectiveReviewGate(p *Pipeline) string {
+	if p.Limits.ReviewGate != "" {
+		return p.Limits.ReviewGate
+	}
+	if p.Limits.RequireReview {
+		return "local_draft"
+	}
+	return ""
+}
+
 // saveDraft persists a draft file to data/outputs/ for human approval.
 // Returns the path of the created file.
 func (e *Engine) saveDraft(
@@ -1833,6 +1950,7 @@ func (e *Engine) saveDraft(
 	inputs map[string]string,
 	reviewCriteria []string,
 	reviewReasoning string,
+	reviewGate string,
 ) (string, error) {
 	now := time.Now()
 
@@ -1852,6 +1970,7 @@ func (e *Engine) saveDraft(
 		AllOutputs:      allOutputs,
 		ReviewCriteria:  reviewCriteria,
 		ReviewReasoning: reviewReasoning,
+		ReviewGate:      reviewGate,
 	}
 
 	// Use injected absolute path, or fallback to relative for backward compat.
@@ -1860,8 +1979,13 @@ func (e *Engine) saveDraft(
 		outputsDir = filepath.Join("data", "outputs")
 	}
 
-	if err := os.MkdirAll(outputsDir, 0o755); err != nil {
+	if err := os.MkdirAll(outputsDir, 0o700); err != nil {
 		return "", fmt.Errorf("create outputs dir %q: %w", outputsDir, err)
+	}
+	// The creation mode does not apply to an existing path; force it (G2.5/G2.8).
+	// #nosec G302 -- a directory needs the traverse bit; 0600 makes it unusable. Not a secret file.
+	if err := os.Chmod(outputsDir, 0o700); err != nil {
+		return "", fmt.Errorf("chmod outputs dir: %w", err)
 	}
 
 	filename := fmt.Sprintf("%s.%d.draft.json", p.Name, now.UnixNano())
@@ -1874,8 +1998,12 @@ func (e *Engine) saveDraft(
 
 	// Atomic write: temp file then rename to avoid partial reads.
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return "", fmt.Errorf("write temp draft: %w", err)
+	}
+	// The creation mode does not apply to an existing path; force it (G2.5/G2.8).
+	if err := os.Chmod(tmp, 0o600); err != nil {
+		return "", fmt.Errorf("chmod temp draft: %w", err)
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		_ = os.Remove(tmp)
@@ -1914,7 +2042,7 @@ func (e *Engine) realHTTPPost(
 	if stage.EndpointEnv == "" {
 		return "", fmt.Errorf("engine: http_post stage %q has empty endpoint_env", stage.ID)
 	}
-	webhookURL := os.Getenv(stage.EndpointEnv)
+	webhookURL := e.lookupSecret(stage.EndpointEnv)
 	if webhookURL == "" {
 		return "", fmt.Errorf("engine: env var %q not set (required for stage %q)",
 			stage.EndpointEnv, stage.ID)
@@ -1957,7 +2085,7 @@ func (e *Engine) realHTTPPost(
 		// Only signs if webhooks.secret_env_var is configured AND env var is set.
 		// Graceful degradation (I2): if env var missing, log warn but proceed without signature.
 		if e.cfg != nil && e.cfg.Webhooks.SecretEnvVar != "" {
-			secret := os.Getenv(e.cfg.Webhooks.SecretEnvVar)
+			secret := e.lookupSecret(e.cfg.Webhooks.SecretEnvVar)
 			if secret != "" {
 				mac := hmac.New(sha256.New, []byte(secret))
 				mac.Write(bodyBytes)
@@ -1998,9 +2126,22 @@ func (e *Engine) realHTTPPost(
 			continue
 		}
 
-		// Read body and close.
-		respBody, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
+		// Read body and close. The body is EVIDENCE (truncate(...) into the event
+		// and the log) while the switch below decides on resp.StatusCode, so a
+		// partial body degrades the record and must WARN, not change the outcome
+		// (mirrors realGenerate's warn+fallback). The close error folds into the
+		// same value so there is ONE warn path: MEASURED, Close returns nil under
+		// three truncation modes, so its contribution has no unit instrument.
+		respBody, bodyErr := io.ReadAll(resp.Body)
+		if cerr := resp.Body.Close(); cerr != nil && bodyErr == nil {
+			bodyErr = cerr
+		}
+		if bodyErr != nil {
+			log.Warn().Err(bodyErr).
+				Str("pipeline", p.Name).
+				Str("stage", stage.ID).
+				Msg("engine: webhook response body error (partial body recorded)")
+		}
 
 		switch {
 		case resp.StatusCode >= 200 && resp.StatusCode < 300:
@@ -2077,12 +2218,15 @@ func truncate(s string, n int) string {
 // OpenRouter only exposes /chat/completions and /responses — there is NO
 // legacy /completions endpoint, so it requires the messages-based shape.
 // Sprint 17e-p2b: per-provider API style is required for real fallback (G1.2).
-func providerAPIStyle(name string) (path string, chatShape bool) {
+// v1.132.0: unknown names fail CLOSED (G1.2) — never guess an endpoint for them.
+func providerAPIStyle(name string) (path string, chatShape bool, err error) {
 	switch strings.ToLower(name) {
 	case "openrouter":
-		return "/chat/completions", true
+		return "/chat/completions", true, nil
+	case "omniroute":
+		return "/completions", false, nil
 	default:
-		return "/completions", false
+		return "", false, fmt.Errorf("provider %q: unknown API style (known: omniroute, openrouter); refusing to guess an endpoint", name)
 	}
 }
 
@@ -2135,4 +2279,16 @@ func getEnvVarNames(providerName string) []string {
 	}
 
 	return names
+}
+
+// lookupSecret resolves an env-var NAME through config: process env first,
+// then data/secrets.yaml (G2.1/G2.5). Plain env when no config was injected.
+func (e *Engine) lookupSecret(name string) string {
+	if e.cfg != nil {
+		return e.cfg.SecretOrEnv(name)
+	}
+	if name == "" {
+		return ""
+	}
+	return os.Getenv(name)
 }

@@ -63,7 +63,7 @@ func TestTracer_MasksAuthorizationHeader(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	client := &http.Client{Transport: tracer.WrapTransport(http.DefaultTransport, "test-provider")}
+	client := &http.Client{Transport: tracer.WrapTransport(http.DefaultTransport, "omniroute")}
 
 	req, _ := http.NewRequest("POST", srv.URL+"/v1/chat", strings.NewReader(`{"prompt":"hello"}`))
 	req.Header.Set("Authorization", "Bearer sk-proj-abc123def456ghi789jkl012mno345pqr678")

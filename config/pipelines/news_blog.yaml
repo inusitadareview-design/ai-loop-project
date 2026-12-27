@@ -12,7 +12,7 @@ model:
     - meta-llama/llama-3.3-70b-instruct:free  # OpenRouter (2nd in chain), verified :free catalog
   # Raised from 4096: longer articles (600-900 words) + reasoning headroom.
   # Also serves as the I1 prompt token gate.
-  max_tokens: 6144
+  max_tokens: 8192
   temperature: 0.4                # slightly higher for natural editorial voice
 
 stages:

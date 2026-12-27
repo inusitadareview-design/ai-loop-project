@@ -66,7 +66,36 @@ if [[ "$GO_ONLY" == false ]]; then
             fi
             
             cp "$FFI_LIB_PATH" "$PKG_FFI_DIR/"
+            # Go >=1.26 rejects archives carrying LLVM LTO sections (.llvmbc).
+            # The bitcode is never consumed by the Go/gcc linker — strip it.
+            objcopy --remove-section=.llvmbc --remove-section=.llvmcmd "$PKG_FFI_DIR/$(basename "$FFI_LIB_PATH")"
             log_info "Copied $(basename "$FFI_LIB_PATH") to $PKG_FFI_DIR/"
+
+            # Link gate (criterion #2, §4-R1): fail the build if the shipped archive or the
+            # CGO link form regressed. Static, deterministic, runs on every build.
+            SHIPPED_LIB="$PKG_FFI_DIR/$(basename "$FFI_LIB_PATH")"
+
+            # 1. No LLVM LTO section may survive in the shipped archive.
+            LTO_LEFT=$(objdump -h "$SHIPPED_LIB" | { grep -cE '\.llvmbc|\.llvmcmd' || true; })
+            if [[ "$LTO_LEFT" != "0" ]]; then
+                log_error "Link gate FAILED: $SHIPPED_LIB still carries $LTO_LEFT .llvmbc/.llvmcmd section(s)"
+                exit 1
+            fi
+
+            # 2. No disallowed '-l:' form in any #cgo LDFLAGS directive.
+            if grep -rnE '#cgo LDFLAGS:' --include='*.go' . | grep -q -- '-l:'; then
+                log_error "Link gate FAILED: disallowed '-l:' form found in a #cgo LDFLAGS directive:"
+                grep -rnE '#cgo LDFLAGS:' --include='*.go' . | grep -- '-l:'
+                exit 1
+            fi
+
+            # 3. pkg/ffi must be static-only (no .so).
+            if [[ -n "$(find "$PKG_FFI_DIR" -name '*.so*' 2>/dev/null)" ]]; then
+                log_error "Link gate FAILED: shared object found in $PKG_FFI_DIR (static-only expected)"
+                find "$PKG_FFI_DIR" -name '*.so*'
+                exit 1
+            fi
+            log_info "Link gate passed: no LTO sections, no -l: directives, static-only archive"
             
             # Copy header file if it exists
             if [[ -f "$PROJECT_ROOT/$RUST_DIR/$FFI_HEADER" ]]; then
@@ -92,7 +121,7 @@ mkdir -p "$BIN_DIR"
 if [[ "$RUST_AVAILABLE" == true ]]; then
     # Build with CGO linking the Rust static library
     export CGO_ENABLED=1
-    export CGO_LDFLAGS="-L$(pwd)/$PKG_FFI_DIR -l:$(basename "$FFI_LIB_PATH")"
+    export CGO_LDFLAGS="-L$(pwd)/$PKG_FFI_DIR -l${FFI_LIB_NAME#lib}"
     export CGO_CFLAGS="-I$(pwd)/$PKG_FFI_DIR"
     
     log_info "CGO enabled — linking Rust FFI library"

@@ -1,0 +1,94 @@
+/* Token-only. Surface mirrors .drafts-area (DraftsArea.css); colour and
+   typography are INHERITED from the console, so no unmeasured token is named. */
+
+.pipeline-detail-area { display: grid; gap: var(--spacing-lg); }
+
+/* Header */
+.pipeline-detail-header {
+  display: flex; align-items: flex-start; gap: var(--spacing-md);
+  padding-bottom: var(--spacing-md);
+  border-bottom: 1px solid var(--color-border);
+}
+.pipeline-detail-name { margin: 0; font-size: var(--font-size-xl); }
+.pipeline-detail-description { margin: var(--spacing-xs) 0 0; opacity: 0.75; font-size: var(--font-size-sm); }
+.pipeline-detail-actions { margin-left: auto; display: flex; gap: var(--spacing-xs); flex-shrink: 0; }
+
+/* Sections */
+.pipeline-detail-section {
+  background-color: var(--color-bg-secondary);
+  border: 1px solid var(--color-border);
+  border-radius: var(--border-radius-xl);
+  padding: var(--spacing-md);
+  box-shadow: var(--elevation-2);
+}
+.pipeline-detail-section h3 {
+  margin: 0 0 var(--spacing-sm);
+  font-size: var(--font-size-md);
+  opacity: 0.85;
+}
+
+/* Data table */
+.data-table {
+  width: 100%; border-collapse: collapse;
+  font-size: var(--font-size-sm);
+}
+.data-table th {
+  text-align: left; padding: var(--spacing-xs) var(--spacing-sm);
+  border-bottom: 2px solid var(--color-border);
+  opacity: 0.7; font-weight: 600;
+}
+.data-table td {
+  padding: var(--spacing-xs) var(--spacing-sm);
+  border-bottom: 1px solid var(--color-border);
+  vertical-align: top;
+}
+.data-table tr:last-child td { border-bottom: none; }
+.data-table code { font-size: var(--font-size-xs); opacity: 0.85; }
+
+/* Badge */
+.badge {
+  display: inline-block; padding: 2px var(--spacing-xs);
+  border-radius: var(--border-radius-sm);
+  font-size: var(--font-size-xs); font-weight: 600;
+}
+.badge--action {
+  background-color: color-mix(in srgb, var(--color-accent) 15%, var(--color-bg-secondary));
+  color: var(--color-accent);
+}
+
+/* Status badges */
+.status-badge {
+  display: inline-block; padding: 2px var(--spacing-xs);
+  border-radius: var(--border-radius-sm);
+  font-size: var(--font-size-xs); font-weight: 600;
+}
+.status--success { background-color: color-mix(in srgb, var(--color-success) 15%, var(--color-bg-secondary)); color: var(--color-success); }
+.status--error { background-color: color-mix(in srgb, var(--color-error) 15%, var(--color-bg-secondary)); color: var(--color-error); }
+.status--running { background-color: color-mix(in srgb, var(--color-warning) 15%, var(--color-bg-secondary)); color: var(--color-warning); }
+.status--warning { background-color: color-mix(in srgb, var(--color-warning) 15%, var(--color-bg-secondary)); color: var(--color-warning); }
+.status--unknown { opacity: 0.5; }
+
+/* Schedule & Model info */
+.pipeline-detail-schedule, .pipeline-detail-model {
+  display: grid; gap: var(--spacing-xs);
+}
+.schedule-item, .model-item { font-size: var(--font-size-sm); }
+.schedule-item strong, .model-item strong { opacity: 0.7; margin-right: var(--spacing-xs); }
+.schedule-item code, .model-item code { font-size: var(--font-size-xs); }
+
+/* Text utilities */
+.text--muted { opacity: 0.6; }
+.text--error { color: var(--color-error); }
+.text--success { color: var(--color-success); }
+
+/* Loading / Error states */
+.loading-state { padding: var(--spacing-xl); text-align: center; opacity: 0.6; }
+.error-state { padding: var(--spacing-xl); text-align: center; color: var(--color-error); display: grid; gap: var(--spacing-md); justify-items: center; }
+
+/* Responsive */
+@media (max-width: 1024px) {
+  .pipeline-detail-header { flex-wrap: wrap; }
+  .pipeline-detail-actions { margin-left: 0; width: 100%; }
+  .data-table { font-size: var(--font-size-xs); }
+  .data-table th, .data-table td { padding: var(--spacing-xs); }
+}

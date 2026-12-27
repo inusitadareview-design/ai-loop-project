@@ -28,7 +28,11 @@ function formatRelativeTime(iso: string): string {
   return `in ${days} day${days !== 1 ? 's' : ''}`
 }
 
-export default function CronJobManager() {
+interface CronJobManagerProps {
+  globalEnabled?: boolean
+}
+
+export default function CronJobManager({ globalEnabled }: CronJobManagerProps) {
   const [status, setStatus] = useState<LoadStatus>('idle')
   const [timezone, setTimezone] = useState<string>('')
   const [pipelines, setPipelines] = useState<ScheduledPipeline[]>([])
@@ -178,7 +182,11 @@ export default function CronJobManager() {
                         className="cron-manager-next"
                         title={new Date(p.next_execution).toLocaleString()}
                       >
-                        Next: <strong>{formatRelativeTime(p.next_execution)}</strong>
+                        {globalEnabled === false ? (
+                          <span className="cron-manager-blocked">Blocked (scheduler off)</span>
+                        ) : (
+                          <>Next: <strong>{formatRelativeTime(p.next_execution)}</strong></>
+                        )}
                       </span>
                     </div>
                   </div>
